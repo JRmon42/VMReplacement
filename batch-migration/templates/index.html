@@ -1,0 +1,285 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>vmmig - Azure legacy VM size migration (NOT VALIDATED FOR PRODUCTION)</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+  body { font-family: Segoe UI, Arial, sans-serif; margin: 0; background: #f6f7f9; color: #222; font-size: 13px; }
+  .vmmig-warning { background: #fff0f0; color: #c00000; border: 4px solid #c00000; padding: 12px 18px; margin: 10px;
+                   font-weight: bold; font-size: 15px; }
+  .vmmig-warning strong:first-child { font-size: 22px; }
+  header { padding: 6px 14px; }
+  h1 { font-size: 18px; margin: 4px 0; }
+  section { background: #fff; margin: 10px; padding: 10px 14px; border: 1px solid #ddd; border-radius: 4px; }
+  label { margin-right: 14px; white-space: nowrap; }
+  input[type=text] { padding: 3px 5px; }
+  button { padding: 4px 10px; cursor: pointer; }
+  button:disabled { opacity: .4; cursor: not-allowed; }
+  table { border-collapse: collapse; width: 100%; }
+  th, td { border-bottom: 1px solid #e3e3e3; padding: 4px 6px; text-align: left; vertical-align: top; }
+  th { background: #eef1f5; position: sticky; top: 0; }
+  tr.detail td { background: #fbfbfb; border-bottom: 2px solid #ccc; }
+  .badge { display: inline-block; padding: 1px 7px; border-radius: 9px; font-weight: bold; font-size: 11px; color: #fff; }
+  .GO { background: #1e7e34; } .ACTION_REQUIRED { background: #d98200; } .NOT_FEASIBLE { background: #c00000; }
+  .INCOMPLETE { background: #7a3db8; } .OUT_OF_SCOPE { background: #888; } .running { background: #0b65c2; }
+  .why { color: #c00000; } .act { color: #a05a00; } .miss { color: #7a3db8; } .warnl { color: #555; } .info { color: #888; }
+  .muted { color: #888; } .small { font-size: 11px; }
+  #log { max-height: 260px; overflow: auto; background: #111; color: #ddd; font-family: Consolas, monospace; font-size: 11px; padding: 6px; white-space: pre-wrap; }
+  #overlay { position: fixed; inset: 0; background: rgba(0,0,0,.7); display: flex; align-items: center; justify-content: center; z-index: 9; }
+  #overlay .box { background: #fff; max-width: 820px; padding: 18px; border-radius: 6px; }
+  .err { color: #c00000; font-weight: bold; }
+  select { max-width: 330px; }
+</style>
+</head>
+<body>
+{{ banner|safe }}
+
+<div id="overlay">
+  <div class="box">
+    {{ banner|safe }}
+    <p>Type <b>{{ phrase }}</b> to confirm you have read and understood this warning.</p>
+    <input id="ackInput" type="text" size="20" autocomplete="off"> <button id="ackBtn">Confirm</button>
+    <div id="ackErr" class="err"></div>
+  </div>
+</div>
+
+<header><h1>vmmig - legacy Azure VM sizes &rarr; v6 / v7 (v5 fallback): assessment &amp; migration</h1></header>
+
+<section>
+  <b>1. Settings</b><br>
+  <label>Mode <select id="mode"><option value="offline">Offline preview (file only, no Azure call)</option>
+    <option value="live">Live (Azure CLI)</option></select></label>
+  <label>Tenant ID <input id="tenant" type="text" size="38" placeholder="00000000-0000-0000-0000-000000000000"></label>
+  <button id="loginBtn">az login</button>
+  <label><input id="dryRun" type="checkbox" checked> DRY-RUN (print changes only)</label><br>
+  <label>Work folder <input id="workdir" type="text" size="30"></label>
+  <label>Snapshot RG (empty = VM RG) <input id="snapRg" type="text" size="22"></label>
+  <label>Snapshot SKU <select id="snapSku"><option>Standard_LRS</option><option>Standard_ZRS</option><option>Premium_LRS</option></select></label>
+  <label><input id="restorePoint" type="checkbox"> VM restore point too</label><br>
+  <label>Subscription name &rarr; ID mappings (optional, one per line: <i>SharedProd=xxxxxxxx-...</i>)<br>
+    <textarea id="subMap" rows="2" cols="80"></textarea></label>
+  <button id="applyBtn">Apply settings</button> <span id="setMsg"></span>
+</section>
+
+<section>
+  <b>2. Spreadsheet</b> (Target_Models... .xlsx or any file with the same columns, or a .csv of VM resource IDs)<br>
+  <input id="file" type="file" accept=".xlsx,.xlsm,.csv,.txt"> <button id="uploadBtn">Load</button>
+  <span id="fileMsg"></span>
+</section>
+
+<section>
+  <b>3. VMs</b>
+  <span id="counts" class="muted"></span><br>
+  <button id="selAll">Select all</button> <button id="selNone">Select none</button>
+  <label><input id="hideMigrated" type="checkbox" checked> hide already migrated</label>
+  | Apply target column to selection: <select id="bulkLabel"></select> <button id="bulkApply">Apply</button>
+  | <button id="assessSel" disabled>Assess selected</button>
+  <button id="migrateSel" disabled>Migrate selected (GO only)</button>
+  <a id="reportLink" href="#">Download report (CSV)</a>
+  <div id="globalMsg" class="err"></div>
+  <table>
+    <thead><tr><th></th><th>VM</th><th>Subscription / RG</th><th>Current</th><th>Peaks</th><th>Target size</th><th>Status</th><th>Actions</th></tr></thead>
+    <tbody id="rows"></tbody>
+  </table>
+</section>
+
+<section>
+  <b>4. Jobs / log</b> <span class="muted small">(full logs in the work folder)</span>
+  <div id="log"></div>
+</section>
+
+{{ banner|safe }}
+
+<script>
+const TOKEN = "{{ token }}";
+let STATE = {rows: [], labels: []};
+const chosen = {};   // key -> target size (UI state)
+const selected = new Set();
+const $ = id => document.getElementById(id);
+const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+
+async function api(path, opts = {}) {
+  opts.headers = Object.assign({"X-VMMIG-Token": TOKEN}, opts.headers || {});
+  if (opts.json !== undefined) { opts.method = opts.method || "POST"; opts.body = JSON.stringify(opts.json);
+    opts.headers["Content-Type"] = "application/json"; }
+  const r = await fetch(path, opts);
+  let data = {};
+  try { data = await r.json(); } catch (e) { data = {ok: false, error: r.statusText}; }
+  if (!r.ok && data.ok === undefined) data.ok = false;
+  return data;
+}
+
+$("ackBtn").onclick = async () => {
+  const r = await api("/api/ack", {json: {phrase: $("ackInput").value}});
+  if (r.ok) { $("overlay").style.display = "none"; refresh(); } else $("ackErr").textContent = r.error;
+};
+$("ackInput").addEventListener("keydown", e => { if (e.key === "Enter") $("ackBtn").click(); });
+
+$("applyBtn").onclick = async () => {
+  const r = await api("/api/settings", {json: {mode: $("mode").value, tenant: $("tenant").value, dry_run: $("dryRun").checked,
+    workdir: $("workdir").value, snapshot_rg: $("snapRg").value, snapshot_sku: $("snapSku").value,
+    restore_point: $("restorePoint").checked, sub_map: $("subMap").value}});
+  $("setMsg").innerHTML = r.ok ? `<span style="color:green">Applied${r.account && r.account.user ? " - signed in as " + esc(r.account.user) : ""}.</span>`
+                               : `<span class="err">${esc(r.error)}</span>`;
+  refresh();
+};
+$("loginBtn").onclick = async () => {
+  const r = await api("/api/login", {json: {tenant: $("tenant").value}});
+  $("setMsg").innerHTML = r.ok ? esc(r.message) : `<span class="err">${esc(r.error)}</span>`;
+};
+$("uploadBtn").onclick = async () => {
+  const f = $("file").files[0]; if (!f) return;
+  const fd = new FormData(); fd.append("file", f);
+  const r = await api("/api/upload", {method: "POST", body: fd});
+  $("fileMsg").innerHTML = r.ok ? `${r.count} VMs loaded` : `<span class="err">${esc(r.error)}</span>`;
+  for (const k in chosen) delete chosen[k]; selected.clear(); refresh();
+};
+$("reportLink").onclick = async e => {
+  e.preventDefault();
+  const r = await fetch("/api/report.csv", {headers: {"X-VMMIG-Token": TOKEN}});
+  const b = await r.blob(); const a = document.createElement("a");
+  a.href = URL.createObjectURL(b); a.download = "vmmig_assessment.csv"; a.click();
+};
+
+function visibleRows() { return STATE.rows.filter(r => !($("hideMigrated").checked && r.note)); }
+$("hideMigrated").onchange = render;
+$("selAll").onclick = () => { visibleRows().forEach(r => selected.add(r.key)); render(); };
+$("selNone").onclick = () => { selected.clear(); render(); };
+$("bulkApply").onclick = () => {
+  const lb = $("bulkLabel").value; let n = 0;
+  STATE.rows.filter(r => selected.has(r.key)).forEach(r => {
+    const c = r.candidates.find(c => c.labels.includes(lb)); if (c) { chosen[r.key] = c.size; n++; } });
+  $("globalMsg").textContent = `${n} target(s) set from column "${lb}"`; render();
+};
+
+function goKeys(keys) { return keys.filter(k => { const r = STATE.rows.find(x => x.key === k);
+  return r && r.assessment && r.assessment.status === "GO" && r.assessment.target === chosen[k] && !r.busy; }); }
+
+$("assessSel").onclick = () => assess([...selected].filter(k => chosen[k]));
+$("migrateSel").onclick = () => migrate(goKeys([...selected]));
+
+async function assess(keys) {
+  if (!keys.length) return;
+  const targets = {}; keys.forEach(k => targets[k] = chosen[k]);
+  const r = await api("/api/assess", {json: {targets}});
+  $("globalMsg").textContent = (r.errors || []).join("; ") || (r.error || "");
+  refresh();
+}
+
+async function migrate(keys) {
+  if (!keys.length) { $("globalMsg").textContent = "No selected VM has a GO assessment for its current target."; return; }
+  const names = keys.map(k => STATE.rows.find(r => r.key === k).name);
+  const exp = keys.length === 1 ? names[0] : `MIGRATE ${keys.length} VMS`;
+  const dry = $("dryRun").checked;
+  const msg = `${dry ? "DRY-RUN (no change)" : "REAL MIGRATION - the VMs will be stopped (downtime), snapshots are taken first"}\n\n` +
+              `VMs: ${names.join(", ")}\n\n` +
+              `REMINDER: these scripts are NOT validated for production.\n\nType exactly: ${exp}`;
+  const c = prompt(msg); if (c === null) return;
+  const targets = {}; keys.forEach(k => targets[k] = chosen[k]);
+  const r = await api("/api/migrate", {json: {keys, targets, confirm: c}});
+  $("globalMsg").textContent = r.ok ? (r.errors || []).join("; ") : r.error;
+  refresh();
+}
+
+async function rollback(key) {
+  const row = STATE.rows.find(r => r.key === key);
+  const mode = prompt(`Rollback ${row.name}\nMode: auto (recommended), A = resize back (only if nothing irreversible was done), B = recreate from the OS snapshot`, "auto");
+  if (mode === null) return;
+  const c = prompt(`Type the VM name '${row.name}' to confirm the rollback`); if (c === null) return;
+  const r = await api("/api/rollback", {json: {key, mode, confirm: c}});
+  $("globalMsg").textContent = r.ok ? "" : r.error; refresh();
+}
+
+function items(a) {
+  const out = [];
+  const add = (arr, cls, tag) => (arr || []).forEach(i => out.push(`<div class="${cls}"><b>${tag}</b> ${esc(i.message)}</div>`));
+  add(a.blockers, "why", "&#10006; Not possible:"); add(a.actions, "act", "&#9888; Action required:");
+  add(a.incomplete, "miss", "? Missing data:"); add(a.warnings, "warnl", "Note:"); add(a.info, "info", "i");
+  return out.join("");
+}
+
+function render() {
+  const tb = $("rows"); const rows = visibleRows(); let html = "";
+  for (const r of rows) {
+    const a = r.assessment, run = r.run, t = chosen[r.key] || "";
+    const opts = [`<option value="">-- select target --</option>`].concat(r.candidates.map(c =>
+      `<option value="${esc(c.size)}" ${c.size === t ? "selected" : ""}>${esc(c.short)} (${esc(c.labels.join(", "))}) - ${esc(c.desc)}</option>`));
+    if (t && !r.candidates.some(c => c.size === t)) opts.push(`<option value="${esc(t)}" selected>${esc(t.replace("Standard_", ""))} (custom)</option>`);
+    opts.push(`<option value="__custom">other size...</option>`);
+    const fresh = a && a.target === t;
+    const status = r.busy ? `<span class="badge running">RUNNING</span>` :
+      (a ? `<span class="badge ${a.status}">${a.status}</span>${fresh ? "" : ' <span class="small muted">(for ' + esc((a.target||"").replace("Standard_","")) + ")</span>"}${a.provisional ? ' <span class="small muted">provisional</span>' : ""}` : "");
+    const canMig = fresh && a.status === "GO" && !r.busy && $("mode").value === "live";
+    const canRb = run && !r.busy && (run.done || []).length > 0;
+    html += `<tr><td><input type="checkbox" data-sel="${r.key}" ${selected.has(r.key) ? "checked" : ""}></td>
+      <td><b>${esc(r.name)}</b><div class="small muted">${esc(r.app)}</div>${r.note ? `<div class="small act">${esc(r.note)}</div>` : ""}</td>
+      <td>${esc(r.subscription)}<div class="small muted">${esc(r.resource_group)}</div></td>
+      <td>${esc(r.size)}<div class="small muted">${esc(r.size_desc)}</div></td>
+      <td class="small">CPU ${r.cpu_peak ?? "-"}%<br>Mem ${r.mem_peak ?? "-"}%</td>
+      <td><select data-tgt="${r.key}">${opts.join("")}</select></td>
+      <td>${status}${run ? `<div class="small">migration: <b>${esc(run.status)}</b></div>` : ""}</td>
+      <td><button data-assess="${r.key}" ${t && !r.busy ? "" : "disabled"} title="${t ? "" : "select a target size first"}">Assess</button>
+          <button data-migrate="${r.key}" ${canMig ? "" : "disabled"} title="enabled after a GO assessment for this target (live mode)">Migrate</button>
+          <button data-rollback="${r.key}" ${canRb ? "" : "disabled"}>Rollback</button></td></tr>`;
+    if (a || run) {
+      let d = a ? items(a) : "";
+      if (a && a.alternative) d += `<div style="margin-top:4px"><b>Suggested doable alternative:</b> ${esc(a.alternative.replace("Standard_", ""))} - ${esc(a.alternative_reason)}
+           <button data-usealt="${r.key}" data-size="${esc(a.alternative)}">Use ${esc(a.alternative.replace("Standard_", ""))}</button></div>`;
+      if (a && a.plan && a.plan.length && ["GO", "ACTION_REQUIRED"].includes(a.status))
+        d += `<div class="small muted">Plan (${esc(a.path)}): ${a.plan.map(p => esc(p.id)).join(" &rarr; ")}</div>`;
+      if (run) d += `<div class="small">Run: ${esc(run.status)} ${run.error ? '<span class="why">' + esc(run.error) + "</span>" : ""} ${esc(run.rollback_hint || "")}<br>Folder: ${esc(run.dir || "")}</div>`;
+      html += `<tr class="detail"><td></td><td colspan="7">${d}</td></tr>`;
+    }
+  }
+  tb.innerHTML = html;
+  $("counts").textContent = `${rows.length} shown / ${STATE.rows.length} loaded - ${selected.size} selected`;
+  const sel = [...selected];
+  $("assessSel").disabled = !sel.some(k => chosen[k]);
+  $("migrateSel").disabled = !(goKeys(sel).length && $("mode").value === "live");
+  $("bulkLabel").innerHTML = STATE.labels.map(l => `<option>${esc(l)}</option>`).join("");
+}
+
+$("rows").addEventListener("change", e => {
+  const el = e.target;
+  if (el.dataset.sel) { el.checked ? selected.add(el.dataset.sel) : selected.delete(el.dataset.sel); render(); }
+  if (el.dataset.tgt) {
+    let v = el.value;
+    if (v === "__custom") { v = (prompt("Target size (e.g. D4as_v6, E8ads_v6, D4ls_v5)") || "").trim();
+      if (v && !v.startsWith("Standard_")) v = "Standard_" + v; }
+    if (v) chosen[el.dataset.tgt] = v; else delete chosen[el.dataset.tgt];
+    render();
+  }
+});
+$("rows").addEventListener("click", e => {
+  const b = e.target.closest("button"); if (!b) return;
+  if (b.dataset.assess) assess([b.dataset.assess]);
+  if (b.dataset.migrate) migrate([b.dataset.migrate]);
+  if (b.dataset.rollback) rollback(b.dataset.rollback);
+  if (b.dataset.usealt) { chosen[b.dataset.usealt] = b.dataset.size; render(); assess([b.dataset.usealt]); }
+});
+
+async function refresh() {
+  const s = await api("/api/state");
+  if (!s.rows) return;
+  $("overlay").style.display = s.acknowledged ? "none" : "flex";
+  STATE = s;
+  if (!refresh.init) {
+    refresh.init = true;
+    $("mode").value = s.settings.mode; $("tenant").value = s.settings.tenant; $("dryRun").checked = s.settings.dry_run;
+    $("workdir").value = s.settings.workdir; $("snapRg").value = s.settings.snapshot_rg; $("snapSku").value = s.settings.snapshot_sku;
+    $("restorePoint").checked = s.settings.restore_point; $("subMap").value = s.settings.sub_map;
+  }
+  if (s.filename) $("fileMsg").textContent = `${s.filename}: ${s.rows.length} VMs`;
+  const ae = document.activeElement;
+  if (!(ae && ae.tagName === "SELECT" && ae.dataset.tgt)) render();
+  const j = await api("/api/jobs");
+  $("log").textContent = (j.jobs || []).map(x => `[${x.started}] ${x.kind} ${x.vm || ""}: ${x.status}` +
+     (x.result ? " " + JSON.stringify(x.result) : "") + (x.log.length ? "\n    " + x.log.slice(-8).join("\n    ") : "")).join("\n");
+  const running = s.rows.some(r => r.busy);
+  clearTimeout(refresh.t); refresh.t = setTimeout(refresh, running ? 2500 : 8000);
+}
+refresh();
+</script>
+</body>
+</html>

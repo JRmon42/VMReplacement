@@ -1,0 +1,331 @@
+"""Offline unit tests: python -m unittest discover -s tests  (run from batch-migration/)."""
+import io
+import json
+import os
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+
+from vmmig import rules, sizes, spreadsheet  # noqa: E402
+from vmmig.migrate import Migrator, create_args, rollback, write_rollback_plan  # noqa: E402
+
+XLSX = os.environ.get("VMMIG_TEST_XLSX", r"C:\Users\jpontvianne\Documents\Azure\ST\VMLifeCycleAndPricingUpdate"
+                                          r"\Target_Models_by_Microsoft__Capgemini_V2.4_Updated.xlsx")
+SUB = "00000000-0000-0000-0000-000000000001"
+
+
+def vm_json(name="vm1", size="Standard_B2ms", os_type="Windows", data=1, zone=None):
+    rid = f"/subscriptions/{SUB}/resourceGroups/rg1/providers/Microsoft.Compute/virtualMachines/{name}"
+    return {
+        "id": rid, "name": name, "location": "westeurope", "zones": [zone] if zone else None,
+        "hardwareProfile": {"vmSize": size}, "licenseType": "Windows_Server" if os_type == "Windows" else None,
+        "storageProfile": {"osDisk": {"name": f"{name}-os", "osType": os_type, "managedDisk": {"id": f"/subscriptions/{SUB}/resourceGroups/rg1/providers/Microsoft.Compute/disks/{name}-os"}, "deleteOption": "Delete"},
+                           "dataDisks": [{"name": f"{name}-d{i}", "lun": i, "caching": "ReadOnly",
+                                          "managedDisk": {"id": f"/subscriptions/{SUB}/resourceGroups/rg1/providers/Microsoft.Compute/disks/{name}-d{i}"}}
+                                         for i in range(data)]},
+        "networkProfile": {"networkInterfaces": [{"id": f"/subscriptions/{SUB}/resourceGroups/rg1/providers/Microsoft.Network/networkInterfaces/{name}-nic", "primary": True}]},
+        "tags": {"env": "test"}, "identity": {"type": "SystemAssigned"},
+        "diagnosticsProfile": {"bootDiagnostics": {"enabled": True}},
+    }
+
+
+def facts(os_type="Windows", size="Standard_B2ms", gen="V1", guest=None, **kw):
+    vj = vm_json(size=size, os_type=os_type)
+    f = {
+        "name": "vm1", "resource_group": "rg1", "subscription_id": SUB, "location": "westeurope", "size": size,
+        "os_type": os_type, "hyperv_gen": gen, "security_type": "Standard", "controller": "SCSI",
+        "image": {"publisher": "MicrosoftWindowsServer", "offer": "WindowsServer", "sku": "2019-Datacenter"} if os_type == "Windows"
+        else {"publisher": "Canonical", "offer": "0001-com-ubuntu-server-jammy", "sku": "22_04-lts"},
+        "vm_json": vj, "nics": [{"id": vj["networkProfile"]["networkInterfaces"][0]["id"], "delete_option": "Delete", "accel": False}],
+        "os_disk": {"id": vj["storageProfile"]["osDisk"]["managedDisk"]["id"], "name": "vm1-os", "managed": True, "sku": "Premium_LRS",
+                    "delete_option": "Delete"},
+        "data_disks": [{"id": d["managedDisk"]["id"], "name": d["name"], "lun": d["lun"], "managed": True, "sku": "Premium_LRS",
+                        "delete_option": "Detach"} for d in vj["storageProfile"]["dataDisks"]],
+        "locks": [], "backup": {"protected": False}, "extensions": [], "errors": [], "power_state": "running",
+        "guest": guest,
+    }
+    f.update(kw)
+    return f
+
+
+WIN_OK = {"ok": True, "caption": "Microsoft Windows Server 2019 Datacenter", "build": 17763, "partition_style": "MBR",
+          "mbr2gpt_present": True, "partition_count": 2, "mbr2gpt_validate_ok": True, "stornvme_present": True,
+          "stornvme_start": 3, "c_free_gb": 60, "pagefile_on_temp": True}
+LNX_OK = {"ok": True, "distro_id": "ubuntu", "version_id": "22.04", "pttype": "gpt", "efi_partition": "/dev/sda15",
+          "efi_in_fstab": "yes", "tainted": "0", "initramfs_tool": "update-initramfs", "fstab_sdx": "0",
+          "initramfs_nvme": "OK", "initramfs_pci_hyperv": "OK"}
+
+
+class TestSizes(unittest.TestCase):
+    def test_norm_and_transforms(self):
+        self.assertEqual(sizes.norm("D4ads_v6"), "Standard_D4ads_v6")
+        self.assertIsNone(sizes.norm("#N/A"))
+        self.assertEqual(sizes.with_temp_disk("Standard_D2als_v6", True), "Standard_D2alds_v6")
+        self.assertEqual(sizes.with_temp_disk("Standard_D4ds_v6", False), "Standard_D4s_v6")
+        self.assertEqual(sizes.swap_vendor("Standard_D4ds_v6"), "Standard_D4ads_v6")
+        v5 = sizes.v5_equivalent("Standard_D4ads_v6", want_temp=True)
+        self.assertTrue(v5.endswith("_v5"))
+        self.assertTrue(sizes.get(v5).gen1_ok)
+
+    def test_catalog_flags(self):
+        self.assertTrue(sizes.get("Standard_D2ds_v6").nvme_only)
+        self.assertFalse(sizes.get("Standard_D2ds_v6").gen1_ok)
+        self.assertTrue(sizes.get("Standard_B2s_v2").gen1_ok)
+        self.assertFalse(sizes.get("Standard_A4_v2").trusted_launch)
+
+    def test_live_sku_nvme_temp_disk(self):
+        # v6 reports its local disk as NvmeDiskSizeInMiB with MaxResourceVolumeMB=0 (seen live)
+        sku = {"name": "Standard_D2ds_v6", "capabilities": [
+            {"name": "vCPUs", "value": "2"}, {"name": "MemoryGB", "value": "8"},
+            {"name": "MaxResourceVolumeMB", "value": "0"}, {"name": "NvmeDiskSizeInMiB", "value": "112640"},
+            {"name": "HyperVGenerations", "value": "V2"}, {"name": "DiskControllerTypes", "value": "NVMe"}]}
+        self.assertEqual(sizes.spec_from_sku(sku).temp_gb, 110)
+        sku["name"] = "Standard_D2s_v6"
+        sku["capabilities"] = [c for c in sku["capabilities"] if c["name"] != "NvmeDiskSizeInMiB"]
+        self.assertEqual(sizes.spec_from_sku(sku).temp_gb, 0)
+
+
+@unittest.skipUnless(Path(XLSX).exists(), "customer spreadsheet not available")
+class TestSpreadsheet(unittest.TestCase):
+    def test_load(self):
+        rows = spreadsheet.load_xlsx(XLSX)
+        self.assertEqual(len(rows), 152)
+        r = next(x for x in rows if x.name == "azubl00003")
+        self.assertEqual(r.size, "Standard_B4ms")
+        self.assertEqual(r.subscription, "SharedProd")
+        labels = {lb for c in r.candidates for lb in c["labels"]}
+        self.assertIn("CG AMD", labels)
+        self.assertTrue(any(x.note for x in rows if x.migration_status.lower() == "migrated"))
+
+    def test_roundtrip_write(self):
+        rows = spreadsheet.load_xlsx(XLSX)[:5]
+        with tempfile.TemporaryDirectory() as d:
+            p = Path(d) / "x.xlsx"
+            spreadsheet.write_xlsx(rows, p)
+            back = spreadsheet.load_xlsx(p)
+        self.assertEqual([r.name for r in back], [r.name for r in rows])
+        self.assertEqual(back[0].size, rows[0].size)
+        self.assertTrue(back[0].candidates)
+
+
+class TestResourceIds(unittest.TestCase):
+    def test_csv(self):
+        with tempfile.NamedTemporaryFile("w", suffix=".csv", delete=False) as t:
+            t.write(f"/subscriptions/{SUB}/resourceGroups/rg1/providers/Microsoft.Compute/virtualMachines/vmA,D4ads_v6\n#comment\n")
+        rows = spreadsheet.load_resource_ids(t.name)
+        os.unlink(t.name)
+        self.assertEqual(rows[0].name, "vmA")
+        self.assertEqual(rows[0].candidates[0]["size"], "Standard_D4ads_v6")
+
+
+class TestRules(unittest.TestCase):
+    def d(self, f, t, row=None):
+        return rules.decide(f, t, row or {})
+
+    def test_win2019_gen1_to_d_v6_go_inplace(self):
+        a = self.d(facts(guest=WIN_OK), "Standard_D2ds_v6")
+        self.assertEqual(a["status"], rules.GO, a)
+        self.assertEqual(a["path"], "modernize-inplace")
+        ids = [s["id"] for s in a["plan"]]
+        for s in ("snapshot", "guest_win_a", "guest_win_b", "trusted_launch", "tag_nvme", "resize_nvme"):
+            self.assertIn(s, ids)
+        self.assertLess(ids.index("snapshot"), ids.index("guest_win_a"))
+
+    def test_win_temp_to_no_temp_rebuild_and_alternative(self):
+        a = self.d(facts(guest=WIN_OK), "Standard_D2s_v6")
+        self.assertEqual(a["path"], "modernize-rebuild")
+        self.assertIn("rebuild", [s["id"] for s in a["plan"]])
+        self.assertEqual(a["alternative"], "Standard_D2ds_v6")
+
+    def test_ws2016_not_feasible_v5_alternative(self):
+        g = dict(WIN_OK, caption="Microsoft Windows Server 2016 Datacenter", build=14393)
+        a = self.d(facts(guest=g, image={"publisher": "MicrosoftWindowsServer", "sku": "2016-Datacenter"}), "Standard_D2ds_v6")
+        self.assertEqual(a["status"], rules.NOT_FEASIBLE)
+        self.assertIn("WS2016_NO_MBR2GPT", [i["code"] for i in a["blockers"]])
+        self.assertTrue(a["alternative"].endswith("_v5"))
+        alt = self.d(facts(guest=g, image={"publisher": "MicrosoftWindowsServer", "sku": "2016-Datacenter"}), a["alternative"])
+        self.assertEqual(alt["status"], rules.GO)
+        self.assertEqual(alt["path"], "resize")
+
+    def test_mbr2gpt_validate_failure(self):
+        g = dict(WIN_OK, mbr2gpt_validate_ok=False, mbr2gpt_log_tail="Cannot find room for the EFI system partition")
+        a = self.d(facts(guest=g), "Standard_D2ds_v6")
+        self.assertIn("MBR2GPT_VALIDATE", [i["code"] for i in a["blockers"]])
+
+    def test_debian_gen1_blocked(self):
+        g = dict(LNX_OK, distro_id="debian", version_id="11")
+        a = self.d(facts("Linux", guest=g, image={"publisher": "Debian", "offer": "debian-11"}), "Standard_D2ds_v6")
+        self.assertEqual(a["status"], rules.NOT_FEASIBLE)
+        self.assertIn("LINUX_GEN1_UNSUPPORTED", [i["code"] for i in a["blockers"]])
+
+    def test_ubuntu_go_and_unsigned_modules(self):
+        a = self.d(facts("Linux", guest=LNX_OK), "Standard_D2ads_v6")
+        self.assertEqual(a["status"], rules.GO, a)
+        self.assertIn("guest_linux", [s["id"] for s in a["plan"]])
+        a2 = self.d(facts("Linux", guest=dict(LNX_OK, unsigned_modules="falcon_lsm")), "Standard_D2ads_v6")
+        self.assertFalse(a2["flags"]["secure_boot"])
+
+    def test_linux_mbr_blocks(self):
+        a = self.d(facts("Linux", guest=dict(LNX_OK, pttype="dos", efi_partition="")), "Standard_D2ds_v6")
+        self.assertIn("LINUX_MBR", [i["code"] for i in a["blockers"]])
+
+    def test_ade_linux_nvme(self):
+        a = self.d(facts("Linux", guest=LNX_OK, ade=True), "Standard_D2ds_v6")
+        self.assertIn("ADE_LINUX_NVME", [i["code"] for i in a["blockers"]])
+
+    def test_backup_standard_policy(self):
+        a = self.d(facts(guest=WIN_OK, backup={"protected": True, "policy": "DefaultPolicy", "policy_type": "Standard"}), "Standard_D2ds_v6")
+        self.assertEqual(a["status"], rules.ACTION)
+        self.assertIn("BACKUP_STANDARD", [i["code"] for i in a["actions"]])
+
+    def test_av2_staging(self):
+        a = self.d(facts("Linux", size="Standard_A4_v2", guest=LNX_OK), "Standard_D4lds_v6")
+        self.assertTrue(a["flags"]["staging"])
+        self.assertIn("resize_staging", [s["id"] for s in a["plan"]])
+
+    def test_nic_limit(self):
+        f = facts("Linux", guest=LNX_OK)
+        f["nics"] = f["nics"] * 5
+        a = self.d(f, "Standard_D2ads_v6")
+        self.assertIn("NIC_LIMIT", [i["code"] for i in a["blockers"]])
+
+    def test_sku_unavailable_in_region(self):
+        live = {"Standard_D2ads_v6": sizes.get("Standard_D2ads_v6")}
+        a = self.d(facts("Linux", guest=LNX_OK, region_specs=live), "Standard_D2ds_v6")
+        self.assertIn("SKU_UNAVAILABLE", [i["code"] for i in a["blockers"]])
+        self.assertEqual(a["alternative"], "Standard_D2ads_v6")
+
+    def test_no_guest_incomplete_and_v5_plain_resize(self):
+        a = self.d(facts(guest=None), "Standard_D2ds_v6")
+        self.assertEqual(a["status"], rules.INCOMPLETE)
+        b = self.d(facts(guest=None), "Standard_D2ds_v5")
+        self.assertEqual(b["status"], rules.GO)
+        self.assertEqual(b["path"], "resize")
+
+    def test_already_on_target_and_scale_set(self):
+        self.assertEqual(self.d(facts(size="Standard_D2ds_v6"), "Standard_D2ds_v6")["status"], rules.OUT_OF_SCOPE)
+        self.assertEqual(self.d(facts(vmss_id="/x"), "Standard_D2ds_v6")["status"], rules.OUT_OF_SCOPE)
+
+    def test_offline_row(self):
+        from vmmig.collect import facts_offline
+        row = {"name": "azubw00010", "resource_group": "rg", "subscription": "S", "size": "Standard_B2ms", "temp_disk": "Yes - 16GB"}
+        a = rules.decide(facts_offline(row), "Standard_D2ds_v6", row)
+        self.assertEqual(a["status"], rules.INCOMPLETE)
+        self.assertTrue(a["os"]["windows"])
+
+
+class TestCreateArgs(unittest.TestCase):
+    def test_args(self):
+        vj = vm_json(zone="2")
+        a = create_args(vj, "vm1", "rg1", "OSID", "Standard_D2ds_v6", "TrustedLaunch", secure_boot=False, nvme=True)
+        s = " ".join(a)
+        self.assertIn("--attach-os-disk OSID", s)
+        self.assertIn("--zone 2", s)
+        self.assertIn("--enable-secure-boot false", s)
+        self.assertIn("--disk-controller-type NVMe", s)
+        self.assertIn("--license-type Windows_Server", s)
+        self.assertIn("[system]", a)
+        b = create_args(vj, "vm1", "rg1", "OSID", "Standard_B2ms", "Standard")
+        self.assertIn("Standard", b[b.index("--security-type") + 1])
+        self.assertNotIn("--disk-controller-type", b)
+
+
+class FakeAz:
+    """Records calls; answers read-only calls from canned facts (dry-run executor test)."""
+
+    def __init__(self, f):
+        self.f, self.calls, self.dry_run, self.log_file = f, [], True, None
+        self.echo = lambda *_: None
+
+    def log(self, m):
+        pass
+
+    def __call__(self, *args, mutating=False, **kw):
+        self.calls.append((args, mutating))
+        return None
+
+    def try_(self, *a, default=None, **kw):
+        self.calls.append((a, False))
+        return default
+
+    def run_command(self, *a, mutating=False, **kw):
+        self.calls.append((("run-command", kw.get("describe")), mutating))
+        return None
+
+
+class TestMigrateDryRun(unittest.TestCase):
+    def test_plan_executed_without_reads_mutating(self):
+        import vmmig.migrate as M
+        f = facts(guest=WIN_OK)
+        orig = M.collect
+        M.collect = lambda *a, **k: f
+        try:
+            with tempfile.TemporaryDirectory() as d:
+                az = FakeAz(f)
+                m = Migrator(az, d)
+                st = m.migrate({}, SUB, "rg1", "vm1", "Standard_D2ds_v6")
+                self.assertEqual(st["status"], "dry-run", st)
+                self.assertIn("trusted_launch", st["done"])
+                vmdir = Path(st["dir"])
+                self.assertTrue((vmdir / "rollback.sh").exists())
+                self.assertIn("NOT VALIDATED FOR PRODUCTION", (vmdir / "rollback.sh").read_text(encoding="utf-8"))
+                muts = [c[0] for c in az.calls if c[1]]
+                first_guest = next(i for i, c in enumerate(muts) if c[0] == "run-command")
+                first_snap = next(i for i, c in enumerate(muts) if c[:2] == ("snapshot", "create"))
+                self.assertLess(first_snap, first_guest, "snapshots must be taken before any guest change")
+                self.assertTrue(any("--security-type" in c for c in muts))
+        finally:
+            M.collect = orig
+
+    def test_rollback_b_dry_run(self):
+        with tempfile.TemporaryDirectory() as d:
+            p = Path(d)
+            vj = vm_json()
+            snaps = {"stamp": "1", "os_gen": "V1", "os": {"id": "SNAPID", "disk_sku": "Premium_LRS"}, "data": []}
+            (p / "vm.json").write_text(json.dumps(vj))
+            (p / "snapshots.json").write_text(json.dumps(snaps))
+            (p / "state.json").write_text(json.dumps({"done": ["precheck", "snapshot", "trusted_launch"]}))
+            write_rollback_plan(p, vj, snaps, SUB, {"target": "Standard_D2ds_v6", "path": "modernize-inplace"})
+            az = FakeAz({})
+            rollback(az, d, "auto")
+            muts = [c[0] for c in az.calls if c[1]]
+            self.assertTrue(any(c[:2] == ("disk", "create") and "--hyper-v-generation" in c for c in muts))
+            self.assertTrue(any(c[:2] == ("vm", "create") for c in muts))
+
+
+class TestWeb(unittest.TestCase):
+    def test_flow(self):
+        import webapp
+        st = webapp.State()
+        with tempfile.TemporaryDirectory() as d:
+            st.settings["workdir"] = d
+            app = webapp.create_app(st, token="T")
+            c = app.test_client()
+            self.assertIn(b"NOT VALIDATED FOR PRODUCTION", c.get("/").data)
+            self.assertEqual(c.post("/api/upload", headers={"X-VMMIG-Token": "T"}).status_code, 409)
+            self.assertEqual(c.post("/api/ack", json={"phrase": "I UNDERSTAND"}).status_code, 403)
+            self.assertEqual(c.post("/api/ack", json={"phrase": "x"}, headers={"X-VMMIG-Token": "T"}).status_code, 400)
+            self.assertTrue(c.post("/api/ack", json={"phrase": "I UNDERSTAND"}, headers={"X-VMMIG-Token": "T"}).json["ok"])
+            if Path(XLSX).exists():
+                with open(XLSX, "rb") as fh:
+                    r = c.post("/api/upload", data={"file": (io.BytesIO(fh.read()), "t.xlsx")}, headers={"X-VMMIG-Token": "T"},
+                               content_type="multipart/form-data")
+                self.assertEqual(r.json["count"], 152)
+                s = c.get("/api/state", headers={"X-VMMIG-Token": "T"}).json
+                k = s["rows"][0]["key"]
+                r = c.post("/api/assess", json={"targets": {k: ""}}, headers={"X-VMMIG-Token": "T"}).json
+                self.assertTrue(r["errors"])
+                r = c.post("/api/assess", json={"targets": {k: s["rows"][0]["candidates"][0]["size"]}}, headers={"X-VMMIG-Token": "T"}).json
+                st.pool_assess.shutdown(wait=True)
+                s = c.get("/api/state", headers={"X-VMMIG-Token": "T"}).json
+                self.assertIsNotNone(s["rows"][0]["assessment"])
+                r = c.post("/api/migrate", json={"keys": [k], "confirm": s["rows"][0]["name"]}, headers={"X-VMMIG-Token": "T"})
+                self.assertEqual(r.status_code, 400)  # offline mode / not GO
+
+
+if __name__ == "__main__":
+    unittest.main()

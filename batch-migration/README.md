@@ -1,0 +1,156 @@
+# Batch migration toolkit: legacy v1/v2 VM sizes → v6/v7 (v5 fallback)
+
+> [!CAUTION]
+> **⚠️ WARNING – NOT VALIDATED FOR PRODUCTION ⚠️**
+> **These scripts and the web interface were written to HELP the migration team. They are provided AS-IS, with no warranty. They are not a Microsoft product and are not covered by any support agreement. They HAVE NOT BEEN VALIDATED FOR PRODUCTION. You MUST review, test on non-production VMs and validate them under your own change process before running them in production.**
+
+$\color{red}{\textbf{WARNING: NOT VALIDATED FOR PRODUCTION. Review, test and validate before any production use.}}$
+
+The CLI and the web UI print the same warning. They also ask you to type a confirmation sentence before they do anything.
+
+---
+
+## What it does
+
+For each VM listed in a spreadsheet (the *Target Models by Microsoft & Capgemini* format, or a plain list of resource IDs), the tool works in four stages.
+
+1. **Assess.** It collects the full current state of the VM. Nothing is changed.
+   - Control plane: size, generation and security type, OS and image, disks (managed or unmanaged, ephemeral, Premium, shared, Ultra, Write Accelerator), NICs and Accelerated Networking, zone, availability set, PPG, dedicated host, capacity reservation, Spot, locks, extensions (ADE, ASR), Azure Backup policy type, target SKU availability and restrictions in the region and zone, and vCPU quota.
+   - Guest, through Run Command, read-only and only when the VM is running:
+     - Windows: version and build, MBR or GPT, partition count, `MBR2GPT /validate`, BitLocker, `stornvme` start type, pagefile and temp disk `D:` content, free space on C:, pending reboot.
+     - Linux: distribution and version, partition table, EFI system partition and fstab, `/dev/sdX` entries in fstab, initramfs tool, nvme and pci_hyperv modules in the newest initramfs, unsigned or DKMS modules, resource disk content.
+2. **Decide** (`vmmig/rules.py`, pure and unit-tested). This gives a verdict, the reasons, a step plan and a *doable alternative* when the chosen target will not work.
+3. **Back up and migrate.** This only runs after the assessment is GO and you confirm. The default is **DRY-RUN**.
+4. **Roll back.** A rollback plan is written for every VM before any change, and there is a `rollback` command.
+
+### Verdicts
+
+| Verdict | Meaning |
+|---|---|
+| `GO` | The target is feasible. The migration can be launched. |
+| `ACTION_REQUIRED` | Feasible after a manual fix, for example: Backup policy Standard→Enhanced, disable ASR, remove a ReadOnly lock, fstab using `/dev/sdX`, quota. |
+| `INCOMPLETE` | Guest checks are mandatory for this path but could not run (VM deallocated or Run Command failed). Start the VM and assess again. |
+| `NOT_FEASIBLE` | The chosen target cannot work. The reason is shown with a **suggested alternative** (usually the v5 equivalent). |
+| `OUT_OF_SCOPE` | The VM is already on a current size, or the data is not usable. |
+
+### Migration paths
+
+| Path | When | Steps |
+|---|---|---|
+| `resize` | The target supports the current generation and disk controller (e.g. v5 fallback, Bsv2) | snapshot → deallocate → resize → start → post-check |
+| `rebuild` | Windows when moving between sizes *with* and *without* a temp disk (an in-place resize is refused) | snapshot → delete the VM object (disks and NICs kept, deleteOption=Detach) → recreate it on the target size from the same disks |
+| `modernize-inplace` | The target is v6/v7 (Gen2 + Trusted Launch + NVMe only) | snapshot → guest prep (Windows: pagefile off D:, hibernation off, MBR2GPT, `stornvme` start=0. Linux: add nvme and pci_hyperv to the initramfs and verify) → deallocate → Gen1 → Trusted Launch upgrade → controller set to NVMe + resize → start → post-check |
+| `modernize-rebuild` | As above, plus a temp-disk crossing on Windows | as above, with a rebuild instead of a resize |
+
+When v6/v7 is **not possible**, the tool says why and proposes the v5 equivalent, which still supports SCSI and Gen1. Typical reasons:
+- Windows Server 2012 R2 or 2016 (no MBR2GPT Gen1 upgrade, or no NVMe support);
+- Linux older than the NVMe minimum, CentOS, Debian or Azure Linux Gen1 upgrade;
+- Azure Disk Encryption on Linux;
+- MBR with 4 partitions, no EFI partition, no `stornvme` driver or no initramfs tool;
+- target SKU not available in the zone or region.
+
+The Microsoft recommendation is to migrate these VMs to v5 now, then modernise the OS so they can move to v6/v7 later.
+
+## Backup and rollback
+
+Before any change the tool writes the following, per VM, to `vmmig-runs/<subscription>/<rg>/<vm>/`:
+- `vm.json` (full VM export), `extensions.json`, `assessment.json`, `facts.json`;
+- `snapshots.json`: incremental snapshots of the OS disk **and every data disk**, with the target `--snapshot-sku` and `--snapshot-rg`, plus an optional `--restore-point`;
+- `ROLLBACK.md` and `rollback.sh`: a human-readable plan and the exact commands;
+- `migration.log`: every `az` command and its result.
+
+Disk and NIC `deleteOption` values are set to `Detach` during the migration, so a rebuild never deletes data. The original values are restored afterwards.
+
+| Rollback mode | Used when | What it does |
+|---|---|---|
+| **A** | No Gen2/Trusted Launch change was made (resize or rebuild) | Deallocates the VM, resizes it (or recreates it) back to the original size, and starts it |
+| **B** | The VM was upgraded to Gen2/Trusted Launch (this upgrade is irreversible in place) | Creates a new OS disk from the pre-migration snapshot (Gen1), recreates the VM with `--security-type Standard` on the original size and controller, and reattaches the data disks (optionally restored from snapshots with `--restore-data`) |
+
+`--mode auto` picks A or B from the migration log.
+
+## Prerequisites and inputs
+
+- Python 3.10+, `pip install -r requirements.txt`
+- Azure CLI 2.60+ (`az login` is started by the tool if needed)
+- Permissions: *Virtual Machine Contributor* and *Disk Snapshot Contributor* (or Contributor) on the VM resource groups, *Reader* on the subscriptions and on the Recovery Services vaults, plus `Microsoft.Compute/virtualMachines/runCommand/action` for the guest checks.
+
+The tool **asks** for anything it needs:
+- the tenant ID;
+- the subscription IDs for the subscription *names* used in the spreadsheet (or `--sub-map NAME=id`);
+- a resource group override;
+- the VMs to process;
+- the target per VM (among the candidates proposed in the spreadsheet: `CG AMD`, `CG Intel`, `MS AMD +disk`, `MS AMD w/o disk`, `MS Intel w/o disk`, `MS L2L +disk`, `MS Reco w/o disk`, or any other size);
+- the snapshot options;
+- a confirmation for each VM.
+
+## Usage: command line
+
+```powershell
+cd batch-migration
+pip install -r requirements.txt
+
+# 1. assess (read-only): pick VMs and target interactively
+python vmmig_cli.py assess --file Target_Models.xlsx
+python vmmig_cli.py assess --file Target_Models.xlsx --vm azubl00003 --target-label "CG AMD"
+python vmmig_cli.py assess --file Target_Models.xlsx --all --offline     # no Azure call, provisional
+
+# 2. migrate: DRY-RUN by default (prints every command, changes nothing)
+python vmmig_cli.py migrate --file Target_Models.xlsx --vm azubl00003 --target D4ads_v6
+python vmmig_cli.py migrate --file Target_Models.xlsx --vm azubl00003 --target D4ads_v6 --execute
+
+# 3. rollback (DRY-RUN by default)
+python vmmig_cli.py rollback --vm-dir vmmig-runs/<sub>/<rg>/azubl00003 --execute
+
+# inventory: Resource Graph -> spreadsheet in the same format
+python vmmig_cli.py inventory --out legacy_vms.xlsx
+```
+
+`--file` also accepts a `.csv`/`.txt` with one resource ID per line (optional second column: target size).
+
+## Usage: web interface
+
+```powershell
+python webapp.py --port 5000 --workdir vmmig-runs
+# open http://127.0.0.1:5000  (bound to localhost only, per-session token)
+```
+
+1. Acknowledge the red warning by typing the confirmation sentence.
+2. **Settings**: offline preview, or live mode (tenant and subscription mapping). Live mode starts in **dry-run**.
+3. **Upload** the spreadsheet (or any spreadsheet in the same format, or a CSV of resource IDs).
+4. The table lists every VM. You can select VMs one by one or **all in one click**.
+5. **Choose the target size** among the candidates from the spreadsheet. The *Assess* button stays greyed out until a target is selected.
+6. **Assess**: the verdict is shown under each VM. If the target will not work, the reason and a **doable alternative** are shown, and one click applies the alternative.
+7. **Migrate** is only enabled after an assessment confirmed feasibility (GO). It requires typing a confirmation, and is dry-run unless live execution is explicitly enabled.
+8. Download `report.csv`. Rollback is available per migrated VM.
+
+## Test status
+
+| Test | Result |
+|---|---|
+| 25 offline unit tests (`python -m unittest discover -s tests`): rules, sizes, spreadsheet parsing (152 VMs of the Capgemini V2.4 sheet), alternatives, step plans, rollback selection | ✅ pass |
+| Live **read-only** assessment of existing VMs (Windows and Linux, running and deallocated, v5/v7/Bsv2) | ✅ |
+| Live Windows guest assessment through Run Command (WS2022) | ✅ |
+| Live **DRY-RUN** migrate (snapshot, detach, deallocate, resize, start, post-check) and rollback | ✅ |
+| `linux_assess.sh` / `linux_post.sh` executed on Ubuntu (WSL), `bash -n` on all shell scripts, PowerShell parser on all `.ps1` | ✅ |
+| Web UI end-to-end smoke (token/ack guards, upload, offline and live assess, refused migrate offline, wrong confirmation, dry-run migrate, report) | ✅ |
+| **Live `--execute`** (Trusted Launch upgrade, MBR2GPT, NVMe switch, rebuild, rollback B) | ❌ **Not tested.** Every test subscription and region was capacity-restricted for new VM creation, so no disposable Gen1 VM could be built. |
+
+Not validated live: `win_prep_a.ps1`, `win_prep_b.ps1`, `win_post.ps1`, `linux_prep.sh`, `az vm create --attach-os-disk --security-type Standard` (rollback B), and the Trusted Launch / NVMe execution steps.
+
+**Before production:** run the full cycle (assess → migrate `--execute` → validate the application → rollback `--execute`) on a few non-production ST VMs of each OS family (WS2019, WS2022, RHEL, Ubuntu, SLES).
+
+## Known limitations
+
+- The prices and catalogue in `vmmig/sizes.py` are a built-in fallback. The live region SKU list takes precedence when available.
+- The guest checks need the VM to be running. Deallocated VMs return `INCOMPLETE` for paths that need them.
+- Run Command is serialised per VM and can take 1–3 minutes.
+- Log lines of concurrent web jobs may be interleaved in the console. Each VM's `migration.log` is accurate.
+- After a round-trip through `write_xlsx`, the candidate labels collapse to "Target".
+- The Linux NVMe check falls back to `uname -r` when no initramfs is found.
+
+## Related tools
+
+- [krishna-sunkavalli/vm-retirement-workbook](https://github.com/krishna-sunkavalli/vm-retirement-workbook): Azure Monitor workbook for retirement inventory and readiness scoring
+- [JoGbd/az-scout-plugin-vm-sku-modernization](https://github.com/JoGbd/az-scout-plugin-vm-sku-modernization): legacy SKU inventory and v6/v7 scope dashboard
+- [gibet-code/az-pricing-updates](https://github.com/gibet-code/az-pricing-updates/blob/main/pricing_updates/ssd_cap_change/README.md): per-disk financial impact of the SSD cap change
+- Microsoft Learn: *Upgrade existing Azure Gen1 VMs to Trusted launch*, *SCSI to NVMe migration*

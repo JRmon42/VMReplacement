@@ -15,6 +15,21 @@ preserving all configuration stored on the system (OS) disk. Region: West Europe
 > per-step gates are a safety net, not a guarantee — confirm your restore path
 > works *before* you start.
 
+## NEW: batch migration toolkit (CLI + web UI) → [`batch-migration/`](batch-migration/README.md)
+
+> [!CAUTION]
+> **⚠️ NOT VALIDATED FOR PRODUCTION. The batch toolkit was written to help the migration team. Review it, test it on non-production VMs and validate it before any production use.**
+
+The toolkit works from a spreadsheet (the *Target Models by Microsoft & Capgemini* format) or a list of resource IDs. For each VM it:
+- assesses the VM in full (control plane plus in-guest Gen1→Gen2/NVMe checks);
+- lets you pick the target among the proposed sizes;
+- explains why v6/v7 is not possible when that is the case, and proposes the v5 fallback;
+- snapshots every disk and writes a per-VM rollback plan;
+- migrates (dry-run by default) and rolls back.
+
+See [batch-migration/README.md](batch-migration/README.md).
+
+
 | # | Script | Scope | Method |
 |---|--------|-------|--------|
 | 00 | `00-snapshot-all.sh` | All VMs | Pre-step: incremental rollback snapshots (no downtime) |
