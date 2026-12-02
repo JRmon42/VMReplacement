@@ -186,8 +186,10 @@ async function rollback(key) {
   const row = STATE.rows.find(r => r.key === key);
   const mode = prompt(`Rollback ${row.name}\nMode: auto (recommended), A = resize back (only if nothing irreversible was done), B = recreate from the OS snapshot`, "auto");
   if (mode === null) return;
+  const restore_data = mode.trim().toUpperCase() !== "A" &&
+    confirm(`Option B only: ALSO restore the DATA disks from their pre-migration snapshots?\n\nOK = yes (data written after the migration is LOST - the current data disks are kept, detached)\nCancel = no (keep the current data disks attached)`);
   const c = prompt(`Type the VM name '${row.name}' to confirm the rollback`); if (c === null) return;
-  const r = await api("/api/rollback", {json: {key, mode, confirm: c}});
+  const r = await api("/api/rollback", {json: {key, mode: mode.trim().toUpperCase() === "AUTO" ? "auto" : mode.trim().toUpperCase(), confirm: c, restore_data}});
   $("globalMsg").textContent = r.ok ? "" : r.error; refresh();
 }
 

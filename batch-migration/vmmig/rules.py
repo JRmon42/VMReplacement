@@ -110,7 +110,10 @@ def decide(f: dict, target: str | None, row: dict | None = None, _depth: int = 0
     needs_gen2 = not ts.gen1_ok and gen == "V1"
     needs_nvme = ts.nvme_only and (f.get("controller") or "SCSI") != "NVMe"
     cur_temp = bool(cs.temp_gb) if cs else bool(re.search(r"yes", row.get("temp_disk") or "", re.I))
-    temp_cross = cur_temp != bool(ts.temp_gb)
+    cur_res = cs.resource_disk if cs else cur_temp
+    # Azure refuses to resize a Windows VM between a size WITH a SCSI resource disk and a size WITHOUT one;
+    # v6/v7 'd' sizes have an NVMe temp disk which does not count as a resource disk (MaxResourceVolumeMB=0).
+    temp_cross = cur_res != ts.resource_disk
     v.flags.update(needs_gen2=needs_gen2, needs_nvme=needs_nvme, temp_cross=temp_cross, cur_temp=cur_temp,
                    win=win, secure_boot=True)
     fallback = sizes.v5_equivalent(t, want_temp=(cur_temp if win else bool(ts.temp_gb)))
@@ -293,8 +296,13 @@ def decide(f: dict, target: str | None, row: dict | None = None, _depth: int = 0
     if rebuild:
         if any((lk.get("level") or "").lower() == "cannotdelete" for lk in f.get("locks") or []):
             v.add("action", "LOCK_DELETE", "CanNotDelete lock present - the rebuild path deletes/recreates the VM object (disks and NICs are kept)")
-        v.add("warning", "REBUILD", "Windows cannot be resized in place between a size WITH and WITHOUT temp disk: the VM object is recreated from the same OS disk, data disks and NICs (same name). VM extensions must be re-deployed and Azure Backup re-checked.",
-              alt=sizes.with_temp_disk(t, cur_temp), alt_reason="same size WITH temp disk allows a simple in-place resize")
+        twin = sizes.with_temp_disk(t, cur_res)
+        twin_spec = sizes.get(twin, live) if twin else None
+        ok_twin = twin if twin and twin_spec and twin_spec.resource_disk == cur_res else None
+        v.add("warning", "REBUILD", "Windows cannot be resized in place between a size WITH and WITHOUT a SCSI resource (temp) disk "
+              "- the v6/v7 NVMe temp disk does not count as a resource disk: the VM object is recreated from the same OS disk, "
+              "data disks and NICs (same name). VM extensions must be re-deployed and Azure Backup re-checked.",
+              alt=ok_twin, alt_reason="same size with the same resource-disk class allows a simple in-place resize")
     else:
         if any((lk.get("level") or "").lower() == "cannotdelete" for lk in f.get("locks") or []):
             v.add("warning", "LOCK_DELETE", "CanNotDelete lock present - a rollback (recreate from snapshot) would require removing it")

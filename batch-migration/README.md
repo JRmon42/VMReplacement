@@ -38,9 +38,9 @@ For each VM listed in a spreadsheet (the *Target Models by Microsoft & Capgemini
 | Path | When | Steps |
 |---|---|---|
 | `resize` | The target supports the current generation and disk controller (e.g. v5 fallback, Bsv2) | snapshot → deallocate → resize → start → post-check |
-| `rebuild` | Windows when moving between sizes *with* and *without* a temp disk (an in-place resize is refused) | snapshot → delete the VM object (disks and NICs kept, deleteOption=Detach) → recreate it on the target size from the same disks |
-| `modernize-inplace` | The target is v6/v7 (Gen2 + Trusted Launch + NVMe only) | snapshot → guest prep (Windows: pagefile off D:, hibernation off, MBR2GPT, `stornvme` start=0. Linux: add nvme and pci_hyperv to the initramfs and verify) → deallocate → Gen1 → Trusted Launch upgrade → controller set to NVMe + resize → start → post-check |
-| `modernize-rebuild` | As above, plus a temp-disk crossing on Windows | as above, with a rebuild instead of a resize |
+| `rebuild` | Windows when moving between sizes *with* and *without* a SCSI resource (temp) disk (an in-place resize is refused) | snapshot → delete the VM object (disks and NICs kept, deleteOption=Detach) → recreate it on the target size from the same disks |
+| `modernize-inplace` | The target is v6/v7 (Gen2 + Trusted Launch + NVMe only) and the resource-disk class does not change (Linux, or a Windows VM already on a size without a resource disk) | snapshot → guest prep (Windows: pagefile off D:, hibernation off, MBR2GPT, `stornvme` start=0. Linux: add nvme and pci_hyperv to the initramfs and verify) → deallocate → Gen1 → Trusted Launch upgrade → controller set to NVMe + resize → start → post-check |
+| `modernize-rebuild` | As above, plus a resource-disk crossing on Windows. **This is the normal path for every Windows v1/v2 VM going to v6/v7**, including the "d" sizes: their NVMe temp disk is *not* a resource disk for Azure (`MaxResourceVolumeMB=0`), so Azure refuses the in-place resize with `OperationNotAllowed: changing from resource disk to non-resource disk VM size` (verified live) | as above, with a rebuild instead of a resize |
 
 When v6/v7 is **not possible**, the tool says why and proposes the v5 equivalent, which still supports SCSI and Gen1. Typical reasons:
 - Windows Server 2012 R2 or 2016 (no MBR2GPT Gen1 upgrade, or no NVMe support);
@@ -125,19 +125,30 @@ python webapp.py --port 5000 --workdir vmmig-runs
 
 ## Test status
 
+Live end-to-end validation was run on 2 December 2026 through the **web interface**, in a Microsoft lab subscription (resource group `LifeCycleWorkbook-rg`, region denmarkeast). It used 20 **Gen1 Windows** VMs, one per legacy size of the Capgemini sheet (A2_v2 … F32s_v2; WS2016, WS2019 and WS2022), and a spreadsheet in the Capgemini format (`Lab_Target_Models_LifeCycleWorkbook-rg_20VMs.xlsx`).
+
 | Test | Result |
 |---|---|
-| 25 offline unit tests (`python -m unittest discover -s tests`): rules, sizes, spreadsheet parsing (152 VMs of the Capgemini V2.4 sheet), alternatives, step plans, rollback selection | ✅ pass |
-| Live **read-only** assessment of existing VMs (Windows and Linux, running and deallocated, v5/v7/Bsv2) | ✅ |
-| Live Windows guest assessment through Run Command (WS2022) | ✅ |
-| Live **DRY-RUN** migrate (snapshot, detach, deallocate, resize, start, post-check) and rollback | ✅ |
+| 27 offline unit tests (`python -m unittest discover -s tests`) | ✅ pass |
+| Web guards: red warning, token (403), acknowledgement (409), wrong phrase, wrong tenant / login tenant (400), file-type check, Assess disabled without a target, Migrate refused when not GO / target changed / wrong confirmation / previous run failed | ✅ |
+| Live assessment of the 20 VMs (Azure side + Run Command in the guest), about 8 min with 4 workers | ✅ 9 GO, 11 NOT_FEASIBLE with reason and alternative (AMD v6 sizes not offered in denmarkeast → Intel v6 twin; WS2016 → v5) |
+| Live DRY-RUN migration | ✅ commands logged, nothing changed |
+| **Real migration** `resize` (F4s_v2 → D2ds_v5, Gen1 kept) | ✅ |
+| **Real migration** `rebuild` (B2ms → B2s_v2) | ✅ |
+| **Real migration** `modernize-rebuild` with staging size (A2_v2 → D2ls_v6): MBR2GPT, Gen1 → Trusted Launch, NVMe, rebuild | ✅ GPT, Secure Boot on, NVMe, boots |
+| **Real migration** `modernize-rebuild` WS2022 DS2_v2 → D2ads_v6, F2s_v2 → D2ls_v6, and B4ms → D4ads_v6 **with a data disk** | ✅ data disk kept, pagefile moved to C:, raw NVMe temp disk |
+| **Real migration** WS2016 B1ms → D2lds_v5 (v5 alternative, Gen1 kept) | ✅ |
+| `modernize-inplace` on Windows SCSI-temp sizes | ❌ refused by Azure (`OperationNotAllowed: changing from resource disk to non-resource disk VM size`). Found during the test; the rules now choose `modernize-rebuild` (see Migration paths) |
+| Failed run left in a partial Gen2 state → refused re-migration → **rollback B** → re-assessment → successful migration | ✅ |
+| **Rollback A** (D2ds_v5 → F4s_v2) | ✅ |
+| **Rollback B** from Gen2/TL/NVMe v6 back to the original Gen1 size (A2_v2, F2s_v2, DS2_v2), and **rollback B with `restore_data`** (B4ms) | ✅ Gen1 (V1) MBR disk, Standard security, boots, data disk attached, deleteOption restored |
+| Web server restart: previous runs re-attached from the work folder, rollback still available | ✅ |
+| `report.csv` | ✅ |
 | `linux_assess.sh` / `linux_post.sh` executed on Ubuntu (WSL), `bash -n` on all shell scripts, PowerShell parser on all `.ps1` | ✅ |
-| Web UI end-to-end smoke (token/ack guards, upload, offline and live assess, refused migrate offline, wrong confirmation, dry-run migrate, report) | ✅ |
-| **Live `--execute`** (Trusted Launch upgrade, MBR2GPT, NVMe switch, rebuild, rollback B) | ❌ **Not tested.** Every test subscription and region was capacity-restricted for new VM creation, so no disposable Gen1 VM could be built. |
 
-Not validated live: `win_prep_a.ps1`, `win_prep_b.ps1`, `win_post.ps1`, `linux_prep.sh`, `az vm create --attach-os-disk --security-type Standard` (rollback B), and the Trusted Launch / NVMe execution steps.
+Not validated live: **Linux** migrations (`linux_prep.sh`, in-place NVMe resize), Windows Server 2012 R2, VMs in availability sets / zones / with Azure Backup, Azure Disk Encryption or locks, and the CLI `--execute` path (it shares the same code as the web interface).
 
-**Before production:** run the full cycle (assess → migrate `--execute` → validate the application → rollback `--execute`) on a few non-production ST VMs of each OS family (WS2019, WS2022, RHEL, Ubuntu, SLES).
+**Before production:** run the full cycle (assess → migrate → validate the application → rollback → migrate again) on a few non-production ST VMs of each OS family (WS2019, WS2022, RHEL, Ubuntu, SLES) and in the ST target region (SKU availability differs per region).
 
 ## Known limitations
 
@@ -147,6 +158,10 @@ Not validated live: `win_prep_a.ps1`, `win_prep_b.ps1`, `win_post.ps1`, `linux_p
 - Log lines of concurrent web jobs may be interleaved in the console. Each VM's `migration.log` is accurate.
 - After a round-trip through `write_xlsx`, the candidate labels collapse to "Target".
 - The Linux NVMe check falls back to `uname -r` when no initramfs is found.
+- SKU availability is per region and subscription: in the lab region (denmarkeast) most AMD v6 sizes (`Dalsv6`, `Dasv6`, `Falsv6`, `Easv6`) were not offered. The tool then proposes the Intel v6 twin (F v6 → D/E v6 with the same vCPU and memory).
+- On v6/v7 the NVMe temp disk is presented **raw**. The tool moves the Windows pagefile to C:. Format the temp disk again after each deallocation if an application needs it.
+- Rollback B keeps the migrated OS disk (and, with `restore_data`, the current data disks) detached. Delete them yourself once the rollback is validated. Snapshots are never deleted by the tool.
+- Run only one web server per port: the web interface refuses to start if the port is already in use (on Windows two servers could otherwise share the port silently).
 
 ## Related tools
 

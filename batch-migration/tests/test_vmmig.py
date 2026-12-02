@@ -84,6 +84,8 @@ class TestSizes(unittest.TestCase):
             {"name": "MaxResourceVolumeMB", "value": "0"}, {"name": "NvmeDiskSizeInMiB", "value": "112640"},
             {"name": "HyperVGenerations", "value": "V2"}, {"name": "DiskControllerTypes", "value": "NVMe"}]}
         self.assertEqual(sizes.spec_from_sku(sku).temp_gb, 110)
+        self.assertFalse(sizes.spec_from_sku(sku).resource_disk)  # NVMe temp disk is not a resource disk
+        self.assertTrue(sizes.get("Standard_D2ds_v5").resource_disk)
         sku["name"] = "Standard_D2s_v6"
         sku["capabilities"] = [c for c in sku["capabilities"] if c["name"] != "NvmeDiskSizeInMiB"]
         self.assertEqual(sizes.spec_from_sku(sku).temp_gb, 0)
@@ -127,7 +129,8 @@ class TestRules(unittest.TestCase):
         return rules.decide(f, t, row or {})
 
     def test_win2019_gen1_to_d_v6_go_inplace(self):
-        a = self.d(facts(guest=WIN_OK), "Standard_D2ds_v6")
+        # no SCSI resource disk on the current size -> in-place modernisation
+        a = self.d(facts(size="Standard_D2s_v5", guest=WIN_OK), "Standard_D2s_v6")
         self.assertEqual(a["status"], rules.GO, a)
         self.assertEqual(a["path"], "modernize-inplace")
         ids = [s["id"] for s in a["plan"]]
@@ -135,11 +138,17 @@ class TestRules(unittest.TestCase):
             self.assertIn(s, ids)
         self.assertLess(ids.index("snapshot"), ids.index("guest_win_a"))
 
-    def test_win_temp_to_no_temp_rebuild_and_alternative(self):
-        a = self.d(facts(guest=WIN_OK), "Standard_D2s_v6")
-        self.assertEqual(a["path"], "modernize-rebuild")
-        self.assertIn("rebuild", [s["id"] for s in a["plan"]])
-        self.assertEqual(a["alternative"], "Standard_D2ds_v6")
+    def test_win_resource_disk_to_v6_always_rebuild(self):
+        # Azure (seen live): DS2_v2 -> D2ads_v6 'changing from resource disk to non-resource disk VM size is not allowed'
+        for t in ("Standard_D2ds_v6", "Standard_D2s_v6"):
+            a = self.d(facts(guest=WIN_OK), t)
+            self.assertEqual(a["path"], "modernize-rebuild", t)
+            self.assertIn("rebuild", [s["id"] for s in a["plan"]])
+            self.assertNotIn("resize_nvme", [s["id"] for s in a["plan"]])
+            self.assertIsNone(a["alternative"])
+        a = self.d(facts(guest=WIN_OK), "Standard_D2s_v5")
+        self.assertEqual(a["path"], "rebuild")
+        self.assertEqual(a["alternative"], "Standard_D2ds_v5")
 
     def test_ws2016_not_feasible_v5_alternative(self):
         g = dict(WIN_OK, caption="Microsoft Windows Server 2016 Datacenter", build=14393)
@@ -198,6 +207,12 @@ class TestRules(unittest.TestCase):
         a = self.d(facts("Linux", guest=LNX_OK, region_specs=live), "Standard_D2ds_v6")
         self.assertIn("SKU_UNAVAILABLE", [i["code"] for i in a["blockers"]])
         self.assertEqual(a["alternative"], "Standard_D2ads_v6")
+
+    def test_amd_only_f_v6_unavailable_offers_intel_v6(self):
+        live = {"Standard_D2ls_v6": sizes.get("Standard_D2ls_v6")}
+        a = self.d(facts("Linux", guest=LNX_OK, region_specs=live), "Standard_F2als_v6")
+        self.assertIn("SKU_UNAVAILABLE", [i["code"] for i in a["blockers"]])
+        self.assertEqual(a["alternative"], "Standard_D2ls_v6")
 
     def test_no_guest_incomplete_and_v5_plain_resize(self):
         a = self.d(facts(guest=None), "Standard_D2ds_v6")
@@ -295,7 +310,8 @@ class TestMigrateDryRun(unittest.TestCase):
             muts = [c[0] for c in az.calls if c[1]]
             self.assertTrue(any(c[:2] == ("disk", "create") and "--hyper-v-generation" in c for c in muts))
             self.assertTrue(any(c[:2] == ("vm", "create") for c in muts))
-
+            self.assertTrue(any(c[:2] == ("vm", "update") and "storageProfile.osDisk.deleteOption=Delete" in c for c in muts),
+                            "rollback B must restore the original deleteOption")
 
 class TestWeb(unittest.TestCase):
     def test_flow(self):
@@ -325,6 +341,22 @@ class TestWeb(unittest.TestCase):
                 self.assertIsNotNone(s["rows"][0]["assessment"])
                 r = c.post("/api/migrate", json={"keys": [k], "confirm": s["rows"][0]["name"]}, headers={"X-VMMIG-Token": "T"})
                 self.assertEqual(r.status_code, 400)  # offline mode / not GO
+
+    def test_previous_runs_reattached_after_restart(self):
+        import webapp
+        st = webapp.State()
+        with tempfile.TemporaryDirectory() as d:
+            st.settings["workdir"] = d
+            vd = Path(d) / SUB / "rg1" / "vmA"
+            vd.mkdir(parents=True)
+            (vd / "state.json").write_text(json.dumps({"vm": "vmA", "rg": "RG1", "sub": SUB, "status": "failed", "done": ["snapshot"]}))
+            c = webapp.create_app(st, token="T").test_client()
+            H = {"X-VMMIG-Token": "T"}
+            c.post("/api/ack", json={"phrase": "I UNDERSTAND"}, headers=H)
+            csv = f"/subscriptions/{SUB}/resourceGroups/RG1/providers/Microsoft.Compute/virtualMachines/vmA,D4ads_v6\n".encode()
+            c.post("/api/upload", data={"file": (io.BytesIO(csv), "ids.csv")}, headers=H, content_type="multipart/form-data")
+            row = c.get("/api/state", headers=H).json["rows"][0]
+            self.assertEqual(row["run"]["status"], "failed")
 
 
 if __name__ == "__main__":

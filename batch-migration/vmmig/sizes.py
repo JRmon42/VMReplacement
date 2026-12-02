@@ -29,10 +29,17 @@ class SizeSpec:
     available: bool = True  # live: offered in region and not restricted
     zones: tuple = field(default_factory=tuple)
     restriction: str = ""
+    nvme_temp: bool = False  # temp disk is a raw local NVMe disk (v6/v7 'd'), not a SCSI "resource disk"
 
     @property
     def nvme_only(self) -> bool:
         return tuple(self.controllers) == ("NVMe",)
+
+    @property
+    def resource_disk(self) -> bool:
+        """SCSI resource disk (MaxResourceVolumeMB > 0). Windows can only be resized in place
+        between two sizes of the same class; v6/v7 NVMe temp disks do NOT count as resource disks."""
+        return bool(self.temp_gb) and not self.nvme_temp
 
     @property
     def gen1_ok(self) -> bool:
@@ -117,7 +124,7 @@ for ver in (6, 7):
             for a in ("", "a"):
                 for dd in ("", "d"):
                     _add(f"{fam}{v}{a}{l}{dd}s_v{ver}", v, v * ratio, _V6_TEMP[v] if dd else 0,
-                         gens=("V2",), controllers=("NVMe",), max_data_disks=d, max_nics=nic)
+                         gens=("V2",), controllers=("NVMe",), max_data_disks=d, max_nics=nic, nvme_temp=bool(dd))
         for kind, ratio in (("als", 2), ("as", 4), ("ams", 8)):
             _add(f"F{v}{kind}_v{ver}", v, v * ratio, 0, gens=("V2",), controllers=("NVMe",),
                  max_data_disks=d, max_nics=nic)
@@ -198,6 +205,10 @@ def swap_vendor(name: str) -> str | None:
     """Intel <-> AMD twin (adds / removes the 'a')."""
     n = norm(name)
     p = parse(n or "")
+    if p and p["family"] == "F" and p["ver"] >= 6:
+        # F v6 is AMD-only: the Intel twin with the same vCPU/RAM ratio is Dls / Ds / Es
+        fam, feat = {"als": ("D", "ls"), "as": ("D", "s"), "ams": ("E", "s")}.get(p["feat"], ("D", "ls"))
+        return f"Standard_{fam}{p['num']}{feat}_v{p['ver']}"
     if not p or p["family"] not in ("D", "E", "B"):
         return None
     feat = p["feat"]
@@ -272,6 +283,7 @@ def spec_from_sku(sku: dict) -> SizeSpec | None:
         available=not restr,
         zones=tuple(sorted(set(zones))),
         restriction="; ".join(f"{r.get('type')}:{r.get('reasonCode')}" for r in restr),
+        nvme_temp=int(caps.get("MaxResourceVolumeMB", 0) or 0) == 0 and int(caps.get("NvmeDiskSizeInMiB", 0) or 0) > 0,
     )
 
 

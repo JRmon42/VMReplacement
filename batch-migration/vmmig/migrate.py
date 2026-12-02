@@ -462,6 +462,18 @@ def rollback(az: Az, vmdir: str, mode: str = "auto", restore_data_from_snapshots
            subscription=sub, mutating=True, describe="recreate original VM", timeout=3600)
         for dd in sorted(data, key=lambda x: x["lun"]):
             az(*data_disk_attach_args(rg, name, dd), subscription=sub, mutating=True, describe=f"attach LUN {dd['lun']}")
+        # put back the original deleteOption values (az vm create --attach-os-disk defaults to Detach)
+        sets = []
+        if osd.get("deleteOption") and osd["deleteOption"] != "Detach":
+            sets.append(f"storageProfile.osDisk.deleteOption={osd['deleteOption']}")
+        for i, dd in enumerate(sorted(data, key=lambda x: x["lun"])):
+            if dd.get("deleteOption") and dd["deleteOption"] != "Detach":
+                sets.append(f"storageProfile.dataDisks[{i}].deleteOption={dd['deleteOption']}")
+        for i, n in enumerate(vmj["networkProfile"]["networkInterfaces"]):
+            if n.get("deleteOption") and n["deleteOption"] != "Detach":
+                sets.append(f"networkProfile.networkInterfaces[{i}].deleteOption={n['deleteOption']}")
+        if sets:
+            az("vm", "update", "-g", rg, "-n", name, "--set", *sets, subscription=sub, mutating=True, describe="restore deleteOption")
         bd = (vmj.get("diagnosticsProfile") or {}).get("bootDiagnostics") or {}
         if bd.get("enabled"):
             az("vm", "boot-diagnostics", "enable", "-g", rg, "-n", name, *(["--storage", bd["storageUri"]] if bd.get("storageUri") else []),

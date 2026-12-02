@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import argparse
 import io
+import json
 import secrets
 import subprocess
 import sys
@@ -75,6 +76,23 @@ def create_app(state: State | None = None, token: str | None = None) -> Flask:
                                 snapshot_rg=st["snapshot_rg"] or None, snapshot_sku=st["snapshot_sku"],
                                 restore_point=st["restore_point"], echo=lambda *_: None)
             return S.ctx
+
+    def load_previous_runs():
+        """Re-attach the migration state saved in the workdir (survives a web-server restart)."""
+        base = Path(S.settings.get("workdir") or "vmmig-runs")
+        if not base.is_dir():
+            return
+        for k in S.order:
+            if k in S.runs:
+                continue
+            r = S.rows[k]
+            rg = (r.get("resource_group") or "*").lower()
+            found = sorted(base.glob(f"*/{rg}/{r['name']}/state.json"), key=lambda p: p.stat().st_mtime)
+            if found:
+                try:
+                    S.runs[k] = json.loads(found[-1].read_text(encoding="utf-8"))
+                except (OSError, ValueError):
+                    pass
 
     def new_job(kind, key, fn):
         jid = uuid.uuid4().hex[:10]
@@ -205,6 +223,7 @@ def create_app(state: State | None = None, token: str | None = None) -> Flask:
             S.rows = {r.key: r.to_dict() for r in rows}
             S.order = [r.key for r in rows]
             S.assess, S.runs, S.filename = {}, {}, f.filename
+            load_previous_runs()
         return jsonify(ok=True, count=len(rows))
 
     @app.post("/api/assess")
@@ -257,6 +276,9 @@ def create_app(state: State | None = None, token: str | None = None) -> Flask:
                 errors.append(f"{S.rows[k]['name']}: target changed since the assessment - re-assess")
             elif k in S.busy:
                 errors.append(f"{S.rows[k]['name']}: a job is already running")
+            elif (S.runs.get(k) or {}).get("status") in ("running", "failed") and (S.runs.get(k) or {}).get("done"):
+                errors.append(f"{S.rows[k]['name']}: the previous migration is '{S.runs[k]['status']}' - roll it back first "
+                              f"(a new snapshot would capture the half-converted disks)")
             else:
                 ok_keys.append(k)
         if not ok_keys:
@@ -340,6 +362,11 @@ def main():
     st = State()
     st.settings["workdir"] = a.workdir
     app = create_app(st)
+    import socket
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
+        if probe.connect_ex(("127.0.0.1", a.port)) == 0:
+            # On Windows a second server could silently share the port and requests would hit the old one.
+            raise SystemExit(f"Port {a.port} is already in use (another instance of the web UI?). Stop it or use --port.")
     print(f"Open http://127.0.0.1:{a.port}  (local only - do not expose this port)")
     app.run(host="127.0.0.1", port=a.port, debug=False, threaded=True)
 
