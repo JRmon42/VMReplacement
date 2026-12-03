@@ -68,6 +68,8 @@ Disk and NIC `deleteOption` values are set to `Detach` during the migration, so 
 
 `--mode auto` picks A or B from the migration log.
 
+**Network errors.** A read is retried up to 5 times over about 6 minutes when the network fails: DNS, connection reset or timeout. A change is retried only when it failed before reaching Azure (DNS failure, connection refused or timed out), so it is never sent twice. If the network is still down after the retries, the run stops and `state.json` shows the steps already done. If no step was done, nothing was changed and you can run the migration again.
+
 ## Prerequisites and inputs
 
 - Python 3.10+, `pip install -r requirements.txt`

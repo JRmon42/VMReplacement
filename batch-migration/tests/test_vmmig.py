@@ -359,5 +359,36 @@ class TestWeb(unittest.TestCase):
             self.assertEqual(row["run"]["status"], "failed")
 
 
+class AzRetryTests(unittest.TestCase):
+    def _run(self, stderrs, mutating):
+        from unittest import mock
+        from vmmig import azcli
+        az = azcli.Az(dry_run=False, echo=None)
+        az.retry_delays = (0, 0, 0)
+        results = [mock.Mock(returncode=1 if e else 0, stdout="{}", stderr=e or "") for e in stderrs]
+        with mock.patch.object(azcli.subprocess, "run", side_effect=results) as run, mock.patch.object(azcli.time, "sleep"):
+            try:
+                az("vm", "show", mutating=mutating)
+                ok = True
+            except azcli.AzError:
+                ok = False
+        return ok, run.call_count
+
+    DNS = "ERROR: Failed to resolve 'management.azure.com' ([Errno -3] Temporary failure in name resolution)"
+    RESET = "ERROR: ('Connection aborted.', ConnectionResetError(104, 'Connection reset by peer'))"
+
+    def test_read_retried_after_dns_error(self):
+        self.assertEqual(self._run([self.DNS, self.DNS, None], mutating=False), (True, 3))
+
+    def test_change_retried_only_before_connection(self):
+        self.assertEqual(self._run([self.DNS, None], mutating=True), (True, 2))
+        self.assertEqual(self._run([self.RESET, None], mutating=True), (False, 1))
+        self.assertEqual(self._run([self.RESET, None], mutating=False), (True, 2))
+
+    def test_azure_error_not_retried_and_gives_up(self):
+        self.assertEqual(self._run(["ERROR: (ResourceNotFound) not found", None], mutating=False), (False, 1))
+        self.assertEqual(self._run([self.DNS] * 4, mutating=False), (False, 4))
+
+
 if __name__ == "__main__":
     unittest.main()

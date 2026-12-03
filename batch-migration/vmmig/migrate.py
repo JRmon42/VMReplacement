@@ -373,7 +373,8 @@ class Migrator:
             self.az.log(f"!! {name}: FAILED - {e}")
             safe = set(st["done"]) <= SAFE_STEPS_FOR_RESIZE_BACK
             st["rollback_hint"] = (
-                "Nothing irreversible was done; snapshots are kept." if set(st["done"]) <= {"precheck", "export", "snapshot", "restore_point", "detach_options"}
+                "Nothing was changed (no step completed) - fix the cause and run the migration again." if not st["done"]
+                else "Nothing irreversible was done; snapshots are kept." if set(st["done"]) <= {"precheck", "export", "snapshot", "restore_point", "detach_options"}
                 else ("Rollback option A (resize back) is enough." if safe else
                       "Rollback option B (recreate from the OS snapshot) is required."))
         finally:
