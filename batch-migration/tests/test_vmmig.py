@@ -10,7 +10,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from vmmig import rules, sizes, spreadsheet  # noqa: E402
+from vmmig import discover, rules, sizes, spreadsheet  # noqa: E402
 from vmmig.migrate import Migrator, create_args, rollback, write_rollback_plan  # noqa: E402
 
 XLSX = os.environ.get("VMMIG_TEST_XLSX", r"C:\Users\jpontvianne\Documents\Azure\ST\VMLifeCycleAndPricingUpdate"
@@ -313,6 +313,86 @@ class TestMigrateDryRun(unittest.TestCase):
             self.assertTrue(any(c[:2] == ("vm", "update") and "storageProfile.osDisk.deleteOption=Delete" in c for c in muts),
                             "rollback B must restore the original deleteOption")
 
+SUB = "11111111-1111-1111-1111-111111111111"
+VM_ID = f"/subscriptions/{SUB}/resourceGroups/RG-App/providers/Microsoft.Compute/virtualMachines/vm1"
+ARG_VMS = [
+    {"id": VM_ID, "name": "vm1", "resourceGroup": "RG-App", "subscriptionId": SUB, "location": "westeurope",
+     "size": "Standard_DS3_v2", "osType": "Windows", "hyperVGen": "V1", "controller": "", "power": "PowerState/running",
+     "osDisk": {"name": "vm1-os", "managedDisk": {"id": VM_ID.replace("virtualMachines/vm1", "disks/VM1-OS")}},
+     "dataDisks": [{"lun": 0, "name": "vm1-data", "writeAcceleratorEnabled": False,
+                    "managedDisk": {"id": VM_ID.replace("virtualMachines/vm1", "disks/vm1-data")}}],
+     "nics": [{"id": VM_ID.replace("Microsoft.Compute/virtualMachines/vm1", "Microsoft.Network/networkInterfaces/vm1-nic")}]},
+    {"id": VM_ID.replace("vm1", "vm2"), "name": "vm2", "resourceGroup": "RG-App", "subscriptionId": SUB,
+     "location": "swedencentral", "size": "Standard_D4s_v5", "osType": "Linux", "hyperVGen": "V2", "osDisk": {}},
+]
+ARG_DISKS = [
+    {"id": VM_ID.replace("virtualMachines/vm1", "disks/vm1-os").lower(), "name": "vm1-os", "sku": "Premium_LRS",
+     "sizeGb": 128, "hyperVGen": "V1", "controllers": ""},
+    {"id": VM_ID.replace("virtualMachines/vm1", "disks/vm1-data").lower(), "name": "vm1-data", "sku": "StandardSSD_LRS",
+     "sizeGb": 256, "maxShares": 2},
+]
+ARG_NICS = [{"id": "nic1", "name": "vm1-nic", "vm": VM_ID.lower(), "accel": True, "ipName": "ipconfig1",
+             "privateIp": "10.0.0.4", "allocation": "Dynamic", "primaryIp": True}]
+
+
+class TestDiscover(unittest.TestCase):
+    def test_impact_rules(self):
+        cases = [("Standard_DS2_v2", "westeurope", ["LEGACY_V1V2"], None),      # excluded from regional, legacy instead
+                 ("Standard_D4s_v5", "northeurope", ["REGIONAL_2027"], 17),
+                 ("Standard_D4s_v5", "swedencentral", ["NOT_IMPACTED"], None),
+                 ("Standard_D4ds_v7", "westeurope", ["NOT_IMPACTED"], None),    # Intel v7 exclusion list
+                 ("Standard_D4as_v7", "westeurope", ["REGIONAL_2027"], 9),      # AMD v7 is not excluded
+                 ("Standard_B2s_v2", "francecentral", ["REGIONAL_2027"], 11),   # Bsv2 is not legacy
+                 ("Standard_B2ms", "eastus", ["LEGACY_V1V2"], None),            # B v1
+                 ("Standard_F4s_v2", "eastus", ["LEGACY_V1V2"], None)]
+        for size, loc, codes, pct in cases:
+            i = discover.impact(size, loc)
+            self.assertEqual((i["codes"], i["regional_pct"]), (codes, pct), size + " " + loc)
+
+    def test_targets(self):
+        t = [c["short"] for c in discover.propose_targets("Standard_DS3_v2", "Windows", "westeurope")]
+        self.assertEqual(t[:3], ["D4ds_v7", "D4ads_v6", "D4ds_v6"])  # temp disk kept, excluded v7 first
+        self.assertNotIn("D4s_v7", t)  # Windows cannot drop the temp disk in place
+        self.assertIn("D4s_v7", [c["short"] for c in discover.propose_targets("Standard_DS3_v2", "Linux", "westeurope")])
+        # memory-optimised legacy names: D13_v2 = 8 vCPU / 56 GiB, G2 = 4 vCPU / 56 GiB (never less RAM)
+        self.assertEqual(discover.propose_targets("Standard_D13_v2", "Windows")[0]["short"], "E8ds_v7")
+        self.assertEqual(discover.propose_targets("Standard_G2", "Windows")[0]["short"], "E8ds_v7")
+        self.assertEqual([c["short"] for c in discover.propose_targets("Standard_B2ms", "Linux")], ["B2s_v2", "B2as_v2"])
+        live = {"Standard_D4ds_v7": sizes.SizeSpec("Standard_D4ds_v7", 4, 16, 220, available=False, restriction="NotAvailableForSubscription")}
+        live.update({n: sizes.SizeSpec(n, 4, 16, 150) for n in ("Standard_D4ads_v6", "Standard_D4ds_v6", "Standard_D4ads_v5")})
+        t = discover.propose_targets("Standard_DS3_v2", "Windows", "westeurope", live)
+        self.assertEqual((t[0]["short"], t[-1]["short"], t[-1]["available"]), ("D4ads_v6", "D4ds_v7", False))
+
+    def test_disk_effort(self):
+        win1 = {"os_type": "Windows", "hyperv_gen": "V1"}
+        self.assertEqual(discover.disk_effort({"sku": "Premium_LRS", "controllers": "SCSI, NVMe"}, "os",
+                                              {"os_type": "Linux", "hyperv_gen": "V2"})["effort"], "None")
+        self.assertEqual(discover.disk_effort({"sku": "Premium_LRS"}, "os", win1)["effort"], "Medium")
+        self.assertEqual(discover.disk_effort({"sku": "Premium_LRS", "max_shares": 2}, "data", win1)["effort"], "High")
+        self.assertEqual(discover.disk_effort({"sku": "Premium_LRS", "write_accel": True}, "data", win1)["effort"], "Blocker")
+        self.assertEqual(discover.disk_effort({"sku": "Premium_LRS", "ade": True}, "data", {"os_type": "Linux"})["effort"], "High")
+
+    def test_build_report_and_exports(self):
+        rows = discover.build_report(ARG_VMS, ARG_DISKS, ARG_NICS, {SUB: "Prod"})
+        self.assertEqual([r["name"] for r in rows], ["vm1", "vm2"])  # impacted first
+        r = rows[0]
+        self.assertEqual((r["subscription"], r["impacted"], r["series"]), ("Prod", True, "DSv2"))
+        self.assertEqual([(d["role"], d["type"], d["effort"]) for d in r["disks"]],
+                         [("os", "Premium SSD (LRS)", "Medium"), ("data", "Standard SSD (LRS)", "High")])  # mixed-case IDs joined
+        self.assertEqual((r["disk_effort"], r["nics"][0]["ips"][0]["private_ip"]), ("High", "10.0.0.4"))
+        self.assertFalse(rows[1]["impacted"])
+        self.assertEqual(rows[1]["targets"], [])
+        s = discover.summarize(rows)
+        self.assertEqual((s["vms"], s["impacted"], s["legacy"], s["by_region"]), (2, 1, 1, {"westeurope": 1}))
+        self.assertEqual(len(list(discover.csv_rows(rows))[0]), len(discover.CSV_HEADER))
+        vr = discover.to_vmrows(rows)
+        self.assertEqual((len(vr), vr[0].resource_id, vr[0].candidates[0]["size"]), (1, VM_ID, "Standard_D4ds_v7"))
+        with tempfile.TemporaryDirectory() as d:  # generic "Target <label>" columns keep their label on reload
+            spreadsheet.write_xlsx(vr, os.path.join(d, "x.xlsx"))
+            back = spreadsheet.load_xlsx(os.path.join(d, "x.xlsx"))
+        self.assertEqual(back[0].candidates[0]["labels"], [vr[0].candidates[0]["labels"][0]])
+
+
 class TestWeb(unittest.TestCase):
     def test_flow(self):
         import webapp
@@ -357,6 +437,37 @@ class TestWeb(unittest.TestCase):
             c.post("/api/upload", data={"file": (io.BytesIO(csv), "ids.csv")}, headers=H, content_type="multipart/form-data")
             row = c.get("/api/state", headers=H).json["rows"][0]
             self.assertEqual(row["run"]["status"], "failed")
+
+
+    def test_discovery_endpoints(self):
+        from unittest import mock
+
+        import webapp
+        st = webapp.State()
+        st.acknowledged = True
+        H = {"X-VMMIG-Token": "T"}
+        subs = [{"id": SUB, "name": "Prod", "state": "Enabled", "tenant": "t", "default": True}]
+        queries = {discover.Q_VMS: ARG_VMS, discover.Q_DISKS: ARG_DISKS, discover.Q_NICS: ARG_NICS}
+        with tempfile.TemporaryDirectory() as d, \
+                mock.patch.object(discover, "list_subscriptions", return_value=subs), \
+                mock.patch.object(discover, "arg_query", side_effect=lambda az, q, s: queries[q]):
+            st.settings["workdir"] = d
+            c = webapp.create_app(st, token="T").test_client()
+            self.assertEqual(c.get("/api/subscriptions", headers=H).json["subscriptions"][0]["name"], "Prod")
+            self.assertEqual(c.post("/api/discover", json={"subscriptions": []}, headers=H).status_code, 400)
+            self.assertEqual(c.post("/api/discovery/load", json={}, headers=H).status_code, 400)
+            self.assertTrue(c.post("/api/discover", json={"subscriptions": [SUB]}, headers=H).json["ok"])
+            st.pool_assess.shutdown(wait=True)
+            disc = c.get("/api/discovery", headers=H).json["discovery"]
+            self.assertEqual((disc["status"], disc["result"]["summary"]["impacted"]), ("done", 1))
+            csv_ = c.get("/api/discovery.csv?impacted=1", headers=H).data.decode()
+            self.assertEqual(len(csv_.strip().splitlines()), 2)
+            self.assertEqual(c.post("/api/discovery/load", json={}, headers=H).json["count"], 1)
+            s = c.get("/api/state", headers=H).json
+            self.assertEqual((s["filename"], s["rows"][0]["name"], s["rows"][0]["candidates"][0]["short"]),
+                             ("tenant discovery", "vm1", "D4ds_v7"))
+            vm2 = ARG_VMS[1]["id"]
+            self.assertEqual(c.post("/api/discovery/load", json={"ids": [vm2]}, headers=H).json["count"], 1)
 
 
 if __name__ == "__main__":

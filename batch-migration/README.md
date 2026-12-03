@@ -103,9 +103,49 @@ python vmmig_cli.py rollback --vm-dir vmmig-runs/<sub>/<rg>/azubl00003 --execute
 
 # inventory: Resource Graph -> spreadsheet in the same format
 python vmmig_cli.py inventory --out legacy_vms.xlsx
+
+# discover (read-only): every VM of the tenant -> Feb-2027 price impact, target SKUs, NICs, disks + effort
+python vmmig_cli.py discover --all-subscriptions --out discovery.csv          # one row per VM
+python vmmig_cli.py discover --subscription Prod --subscription <sub-id> --check-skus --out discovery.json
+python vmmig_cli.py discover --all-subscriptions --only-impacted --out impacted.xlsx   # loadable by assess/migrate --file
 ```
 
 `--file` also accepts a `.csv`/`.txt` with one resource ID per line (optional second column: target size).
+
+## Tenant discovery (price-impact scan)
+
+`discover` (CLI) and panel **2a. Discover from the tenant** (web UI) scan the tenant automatically instead of starting from a
+spreadsheet. The scan is **read-only**. It uses Azure Resource Graph through `az rest`, and the optional availability check uses `az vm list-skus`.
+It only needs `az login` (Reader on the subscriptions) and works in offline and live mode.
+
+1. List the subscriptions of the tenant (the tenant from Settings, or every tenant of the current `az login`) and pick some or all of them.
+2. List every VM of the selected subscriptions with: size, series, OS, power state, Hyper-V generation, disk controller, security type, zone or availability set.
+3. Flag the VMs impacted by the price updates announced in the Azure Service Health advisory
+   ([Microsoft Q&A](https://learn.microsoft.com/answers/questions/6025662)):
+   - **Regional increase from 2027-02-01**: westeurope +9 %, northeurope +17 %, francecentral / francesouth +11 %,
+     norwayeast / norwaywest +9 %, southeastasia +8 %. It applies to **every series except** Bv1, D, Ds, F, Fs, G, Gs, L, NP, HCS,
+     Av2, Amv2, Dv2, Dsv2, Fsv2, Lsv2, Dsv7, Ddsv7, Dlsv7, Dldsv7, Esv7 and Edsv7.
+   - **Legacy v1/v2 price update**: the excluded v1/v2 series above, in every region. The advisory gives no percentage.
+4. Propose target sizes for each impacted VM, best first:
+   - **v7 Intel**, which is excluded from the regional increase;
+   - then v6 AMD, v6 Intel, Falsv6 for compute-type sizes;
+   - then a v7 without temp disk (Linux only);
+   - then the **v5 fallback** (Gen1/SCSI, no OS change).
+   
+   B v1 goes to Bsv2/Basv2, and L v1/v2 to Lsv3/Lasv3. Sizing keeps at least the same vCPU **and** memory: D13_v2 → E8, and G2 → E8 (not E4). With `--check-skus` (or the checkbox), each target is marked available or restricted in the VM's region and subscription.
+5. List each VM's **NICs**: private and public IPs, subnet, NSG, Accelerated Networking.
+6. List each VM's **managed disks** with their type, size, performance, caching, generation, controllers, sharing and encryption, plus a **migration effort** and the reasons for it:
+
+| Effort | Typical reason (rated for a v6/v7 Gen2 + NVMe target; v5 / Bsv2 fallbacks keep the disks unchanged) |
+|---|---|
+| None | OS disk already Gen2 and NVMe-capable, nothing to change on the disk (guest drivers still checked by Assess) |
+| Low | data disk re-presented as an NVMe namespace (fstab by UUID / drive letters); OS disk not yet tagged NVMe-capable; Premium SSD v2 |
+| Medium | Gen1 OS disk → Gen2 / Trusted Launch (+ MBR2GPT on Windows); Ultra Disk; Windows ADE |
+| High | shared disk (`maxShares` > 1); Linux ADE (not supported with NVMe); unmanaged VHD; ephemeral OS disk |
+| Blocker | Write Accelerator (M-series only) |
+
+The web panel shows per-region, per-series and per-effort counts, with expandable NIC and disk details and a filter.
+**Send impacted VMs to the migration table** (or only the checked ones) loads them into table 3, with the proposed targets as candidates, for the usual assess → migrate flow. **Download discovery (CSV)** exports one row per VM.
 
 ## Usage: web interface
 
@@ -116,7 +156,7 @@ python webapp.py --port 5000 --workdir vmmig-runs
 
 1. Acknowledge the red warning by typing the confirmation sentence.
 2. **Settings**: offline preview, or live mode (tenant and subscription mapping). Live mode starts in **dry-run**.
-3. **Upload** the spreadsheet (or any spreadsheet in the same format, or a CSV of resource IDs).
+3. **Discover** the tenant (panel 2a, see above) and send the impacted VMs to the table, **or upload** the spreadsheet (or any spreadsheet in the same format, or a CSV of resource IDs).
 4. The table lists every VM. You can select VMs one by one or **all in one click**.
 5. **Choose the target size** among the candidates from the spreadsheet. The *Assess* button stays greyed out until a target is selected.
 6. **Assess**: the verdict is shown under each VM. If the target will not work, the reason and a **doable alternative** are shown, and one click applies the alternative.
@@ -129,7 +169,8 @@ Live end-to-end validation was run on 2 December 2026 through the **web interfac
 
 | Test | Result |
 |---|---|
-| 27 offline unit tests (`python -m unittest discover -s tests`) | ✅ pass |
+| 32 offline unit tests (`python -m unittest discover -s tests`), including discovery (price-impact rules, target sizing, disk effort, Resource Graph join, web endpoints) | ✅ pass |
+| Live **read-only** tenant discovery (3 subscriptions, CLI and web API, with and without the SKU availability check, xlsx / csv / json output) | ✅ |
 | Web guards: red warning, token (403), acknowledgement (409), wrong phrase, wrong tenant / login tenant (400), file-type check, Assess disabled without a target, Migrate refused when not GO / target changed / wrong confirmation / previous run failed | ✅ |
 | Live assessment of the 20 VMs (Azure side + Run Command in the guest), about 8 min with 4 workers | ✅ 9 GO, 11 NOT_FEASIBLE with reason and alternative (AMD v6 sizes not offered in denmarkeast → Intel v6 twin; WS2016 → v5) |
 | Live DRY-RUN migration | ✅ commands logged, nothing changed |
@@ -156,7 +197,7 @@ Not validated live: **Linux** migrations (`linux_prep.sh`, in-place NVMe resize)
 - The guest checks need the VM to be running. Deallocated VMs return `INCOMPLETE` for paths that need them.
 - Run Command is serialised per VM and can take 1–3 minutes.
 - Log lines of concurrent web jobs may be interleaved in the console. Each VM's `migration.log` is accurate.
-- After a round-trip through `write_xlsx`, the candidate labels collapse to "Target".
+- Discovery: the legacy v1/v2 price update has no published percentage. Specialised series (N*, H*, M*) are flagged but get no automatic target. VMSS instances are listed but not sent to the migration table.
 - The Linux NVMe check falls back to `uname -r` when no initramfs is found.
 - SKU availability is per region and subscription: in the lab region (denmarkeast) most AMD v6 sizes (`Dalsv6`, `Dasv6`, `Falsv6`, `Easv6`) were not offered. The tool then proposes the Intel v6 twin (F v6 → D/E v6 with the same vCPU and memory).
 - On v6/v7 the NVMe temp disk is presented **raw**. The tool moves the Windows pagefile to C:. Format the temp disk again after each deallocation if an application needs it.

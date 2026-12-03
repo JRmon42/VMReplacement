@@ -30,6 +30,14 @@
   #overlay .box { background: #fff; max-width: 820px; padding: 18px; border-radius: 6px; }
   .err { color: #c00000; font-weight: bold; }
   select { max-width: 330px; }
+  .imp-REGIONAL_2027 { background: #d98200; } .imp-LEGACY_V1V2 { background: #c00000; } .imp-NOT_IMPACTED { background: #888; }
+  .eff-None { background: #1e7e34; } .eff-Low { background: #5a9e2f; } .eff-Medium { background: #d98200; }
+  .eff-High { background: #c0392b; } .eff-Blocker { background: #6b0000; }
+  .tgt { display: inline-block; border: 1px solid #ccd; border-radius: 3px; padding: 0 4px; margin: 1px 2px 1px 0; background: #f4f6fb; }
+  .tgt.na { text-decoration: line-through; color: #999; }
+  #subsBox { max-height: 160px; overflow: auto; border: 1px solid #eee; padding: 4px; margin: 4px 0; }
+  #discWrap { max-height: 520px; overflow: auto; }
+  .kv span { margin-right: 14px; }
 </style>
 </head>
 <body>
@@ -63,7 +71,33 @@
 </section>
 
 <section>
-  <b>2. Spreadsheet</b> (Target_Models... .xlsx or any file with the same columns, or a .csv of VM resource IDs)<br>
+  <b>2a. Discover from the tenant</b> <span class="muted small">(read-only Azure Resource Graph scan - alternative to the
+  spreadsheet; needs <code>az login</code> to the tenant set above, works in offline and live mode)</span><br>
+  <button id="subsBtn">List subscriptions</button>
+  <span id="subsMsg"></span>
+  <div id="subsBox" style="display:none"></div>
+  <label><input id="discSkus" type="checkbox"> check target SKU availability per region (slower: ~1 min / region)</label>
+  <button id="discBtn" disabled>Scan selected subscriptions</button> <span id="discMsg"></span>
+  <div id="discSummary" class="kv small" style="margin:6px 0"></div>
+  <div id="discTools" style="display:none">
+    <label><input id="discOnlyImp" type="checkbox" checked> only impacted VMs</label>
+    <label>filter <input id="discFilter" type="text" size="18" placeholder="name / RG / size / region"></label>
+    <button id="discExpand">Expand all</button> <button id="discCollapse">Collapse all</button>
+    | <button id="discLoad">Send impacted VMs to the migration table (3)</button>
+    <button id="discLoadSel">Send checked VMs</button>
+    <a id="discCsv" href="#">Download discovery (CSV)</a>
+    <div id="discWrap"><table>
+      <thead><tr><th><input id="discAll" type="checkbox" title="check all visible"></th><th>VM</th><th>Subscription / RG</th>
+        <th>Region</th><th>Size / series</th><th>OS / gen</th><th>Price impact (Feb 2027)</th><th>Proposed targets</th>
+        <th>NICs</th><th>Disks (max effort)</th></tr></thead>
+      <tbody id="discRows"></tbody>
+    </table></div>
+    <div class="small muted" id="discSource"></div>
+  </div>
+</section>
+
+<section>
+  <b>2b. Spreadsheet</b> (Target_Models... .xlsx or any file with the same columns, or a .csv of VM resource IDs)<br>
   <input id="file" type="file" accept=".xlsx,.xlsm,.csv,.txt"> <button id="uploadBtn">Load</button>
   <span id="fileMsg"></span>
 </section>
@@ -260,6 +294,113 @@ $("rows").addEventListener("click", e => {
   if (b.dataset.rollback) rollback(b.dataset.rollback);
   if (b.dataset.usealt) { chosen[b.dataset.usealt] = b.dataset.size; render(); assess([b.dataset.usealt]); }
 });
+
+// ------------------------------------------------------------------ 2a. tenant discovery
+let DISC = null; const discOpen = new Set(); const discChecked = new Set();
+$("subsBtn").onclick = async () => {
+  $("subsMsg").textContent = "loading..."; $("subsBtn").disabled = true;
+  const r = await api("/api/subscriptions"); $("subsBtn").disabled = false;
+  if (!r.ok) { $("subsMsg").innerHTML = `<span class="err">${esc(r.error)}</span>`; return; }
+  $("subsMsg").innerHTML = `${r.subscriptions.length} subscription(s)` + (r.tenant ? ` in tenant ${esc(r.tenant)}` : " (all tenants of the az login)") +
+    ` &nbsp;<a href="#" id="subsAll">all</a> / <a href="#" id="subsNone">none</a>`;
+  $("subsBox").style.display = "";
+  $("subsBox").innerHTML = r.subscriptions.map(s => `<label style="display:block"><input type="checkbox" class="subChk" value="${esc(s.id)}"
+    ${s.state === "Enabled" ? "checked" : "disabled"}> ${esc(s.name)} <span class="muted small">${esc(s.id)}${s.state !== "Enabled" ? " - " + esc(s.state) : ""}${s.default ? " (default)" : ""}</span></label>`).join("");
+  const set = v => e => { e.preventDefault(); document.querySelectorAll(".subChk:not(:disabled)").forEach(c => c.checked = v); };
+  $("subsAll").onclick = set(true); $("subsNone").onclick = set(false);
+  $("discBtn").disabled = false;
+};
+$("discBtn").onclick = async () => {
+  const subs = [...document.querySelectorAll(".subChk:checked")].map(c => c.value);
+  const r = await api("/api/discover", {json: {subscriptions: subs, check_skus: $("discSkus").checked}});
+  $("discMsg").innerHTML = r.ok ? "scanning..." : `<span class="err">${esc(r.error)}</span>`;
+  if (r.ok) { discChecked.clear(); pollDiscovery(); }
+};
+async function pollDiscovery() {
+  const r = await api("/api/discovery"); const d = r.discovery;
+  clearTimeout(pollDiscovery.t);
+  if (!d) return;
+  if (d.status === "running") {
+    $("discBtn").disabled = true;
+    $("discMsg").innerHTML = `<span class="badge running">SCANNING</span> <span class="small muted">${esc((d.log || []).slice(-1)[0] || "")}</span>`;
+    pollDiscovery.t = setTimeout(pollDiscovery, 2000); return;
+  }
+  $("discBtn").disabled = !document.querySelector(".subChk");
+  if (d.status === "error") { $("discMsg").innerHTML = `<span class="err">Scan failed: ${esc((d.log || []).filter(l => l.startsWith("ERROR")).slice(-1)[0] || "see log")}</span>`; return; }
+  if (DISC !== d.result) { DISC = d.result; $("discMsg").textContent = `scan of ${d.subscriptions.length} subscription(s) started ${d.started}`; renderDiscovery(); }
+}
+function effBadge(e) { return `<span class="badge eff-${esc(e)}">${esc(e)}</span>`; }
+function discVisible() {
+  const f = $("discFilter").value.trim().toLowerCase();
+  return DISC.rows.filter(r => (!$("discOnlyImp").checked || r.impacted) &&
+    (!f || [r.name, r.resource_group, r.size, r.location, r.subscription, r.series].join(" ").toLowerCase().includes(f)));
+}
+function renderDiscovery() {
+  if (!DISC) return;
+  const s = DISC.summary;
+  const kv = o => Object.entries(o).sort((a, b) => b[1] - a[1]).map(([k, v]) => `${esc(k)}: ${v}`).join(", ") || "-";
+  $("discSummary").innerHTML = `<span><b>${s.vms}</b> VM(s)</span><span><b>${s.impacted}</b> impacted</span>` +
+    `<span>regional +% (7 regions): <b>${s.regional}</b></span><span>legacy v1/v2: <b>${s.legacy}</b></span><span>both: <b>${s.both}</b></span><br>` +
+    `<span>impacted by region: ${kv(s.by_region)}</span><span>by series: ${kv(s.by_series)}</span><br>` +
+    `<span>impacted VMs by max disk effort: ${Object.entries(s.disk_effort).map(([k, v]) => effBadge(k) + " " + v).join(" &nbsp;")}</span>` +
+    (DISC.sku_checked ? "" : ` <span class="muted">(target availability not checked)</span>`);
+  $("discTools").style.display = "";
+  $("discSource").innerHTML = `Rules: regional increase from 2027-02-01 in ${Object.entries(DISC.regions_2027).map(([k, v]) => esc(k) + " +" + v + "%").join(", ")}; ` +
+    `excluded series (no regional increase): ${DISC.excluded_2027.map(esc).join(", ")}. Excluded v1/v2 series get the separate legacy v1/v2 price update instead. ` +
+    `Source: <a href="${esc(DISC.source)}" target="_blank" rel="noopener">${esc(DISC.source)}</a>. Disk effort is rated for a v6/v7 (Gen2 + NVMe) target; v5 / Bsv2 fallbacks keep the disks unchanged.`;
+  const rows = discVisible();
+  $("discRows").innerHTML = rows.map(r => {
+    const imp = r.impact.codes.map(c => `<span class="badge imp-${esc(c)}">${c === "REGIONAL_2027" ? "+" + (r.impact.regional_pct ?? "") + "% region" : c === "LEGACY_V1V2" ? "legacy v1/v2" : "not impacted"}</span>`).join(" ");
+    const tg = r.targets.map(c => `<span class="tgt${c.available === false ? " na" : ""}" title="${esc(c.label + (c.desc ? " - " + c.desc : "") + (c.restriction ? " - " + c.restriction : ""))}">${esc(c.short)}</span>`).join("") ||
+      (r.vmss ? '<span class="muted small">VMSS instance - change the scale set model</span>' : (r.impacted ? '<span class="muted small">no automatic proposal (specialised series)</span>' : ""));
+    const open = discOpen.has(r.id);
+    let html = `<tr><td><input type="checkbox" class="discChk" data-id="${esc(r.id)}" ${discChecked.has(r.id) ? "checked" : ""} ${r.vmss ? "disabled" : ""}></td>
+      <td><a href="#" data-dtoggle="${esc(r.id)}">${open ? "&#9662;" : "&#9656;"} <b>${esc(r.name)}</b></a><br><span class="small muted">${esc(r.power)}${r.zone ? " - zone " + esc(r.zone) : ""}${r.avset ? " - avset " + esc(r.avset) : ""}</span></td>
+      <td>${esc(r.subscription)}<br><span class="small muted">${esc(r.resource_group)}</span></td><td>${esc(r.location)}</td>
+      <td>${esc((r.size || "").replace("Standard_", ""))}<br><span class="small muted">${esc(r.series || "")} - ${esc(r.generation)}</span></td>
+      <td>${esc(r.os_type || "")}<br><span class="small muted">${esc(r.os)} - ${esc(r.hyperv_gen)} / ${esc(r.controller)}${r.security_type !== "Standard" ? " / " + esc(r.security_type) : ""}</span></td>
+      <td>${imp}<br><span class="small muted">${esc(r.impact.summary)}</span></td><td>${tg}</td>
+      <td>${r.nics.length}</td><td>${r.disks.length} ${effBadge(r.disk_effort)}</td></tr>`;
+    if (open) {
+      const nics = r.nics.map(n => `<li><b>${esc(n.name)}</b>${n.accel ? " - Accelerated Networking" : n.accel === false ? " - no AccelNet" : ""}${n.nsg ? " - NSG " + esc(n.nsg) : ""}<br>` +
+        n.ips.map(ip => `<span class="small">${esc(ip.name)}: ${esc(ip.private_ip)} (${esc(ip.allocation)}) ${esc(ip.subnet)}${ip.public_ip ? " - public " + esc(ip.public_ip) : ""}${ip.primary ? " - primary" : ""}</span>`).join("<br>") + "</li>").join("");
+      const disks = `<table><tr><th>Role</th><th>Name</th><th>Type</th><th>Size</th><th>Perf</th><th>Caching</th><th>Gen / controllers</th><th>Effort</th><th>Why</th></tr>` +
+        r.disks.map(d => `<tr><td>${esc(d.role)}${d.lun == null ? "" : " lun " + esc(d.lun)}</td><td>${esc(d.name)}</td><td>${esc(d.type)}${d.tier ? " " + esc(d.tier) : ""}</td>
+          <td>${esc(d.size_gb ?? "?")} GiB</td><td class="small">${d.iops ? esc(d.iops) + " IOPS / " + esc(d.mbps) + " MB/s" : ""}</td><td>${esc(d.caching || "")}</td>
+          <td class="small">${esc(d.hyperv_gen || "")} ${esc(d.controllers || "")}${d.max_shares > 1 ? " - shared x" + esc(d.max_shares) : ""}${d.ade ? " - ADE" : ""}</td>
+          <td>${effBadge(d.effort)}</td><td class="small">${d.reasons.map(esc).join("<br>")}</td></tr>`).join("") + "</table>";
+      const tgl = r.targets.map(c => `<li>${esc(c.short)} - ${esc(c.label)}${c.desc ? " <span class='muted'>(" + esc(c.desc) + ")</span>" : ""}${c.available === false ? " <span class='err'>not available: " + esc(c.restriction || "") + "</span>" : c.available ? " <span style='color:green'>available</span>" : ""}</li>`).join("");
+      html += `<tr class="detail"><td></td><td colspan="9"><b>Targets</b><ul class="small">${tgl || "<li>-</li>"}</ul><b>NICs</b><ul>${nics || "<li>-</li>"}</ul><b>Disks</b>${disks}</td></tr>`;
+    }
+    return html;
+  }).join("") || `<tr><td colspan="10" class="muted">No VM matches the filter.</td></tr>`;
+}
+$("discOnlyImp").onchange = renderDiscovery; $("discFilter").oninput = renderDiscovery;
+$("discExpand").onclick = () => { discVisible().forEach(r => discOpen.add(r.id)); renderDiscovery(); };
+$("discCollapse").onclick = () => { discOpen.clear(); renderDiscovery(); };
+$("discAll").onchange = e => { discVisible().filter(r => !r.vmss).forEach(r => e.target.checked ? discChecked.add(r.id) : discChecked.delete(r.id)); renderDiscovery(); };
+$("discRows").addEventListener("click", e => {
+  const a = e.target.closest("[data-dtoggle]");
+  if (a) { e.preventDefault(); const id = a.dataset.dtoggle; discOpen.has(id) ? discOpen.delete(id) : discOpen.add(id); renderDiscovery(); }
+  const c = e.target.closest(".discChk");
+  if (c) c.checked ? discChecked.add(c.dataset.id) : discChecked.delete(c.dataset.id);
+});
+async function discLoad(ids) {
+  if (STATE.rows.length && !confirm("Replace the VMs currently in the migration table (3)?")) return;
+  const r = await api("/api/discovery/load", {json: {ids}});
+  $("discMsg").innerHTML = r.ok ? `${r.count} VM(s) sent to the migration table (3)` : `<span class="err">${esc(r.error)}</span>`;
+  for (const k in chosen) delete chosen[k]; selected.clear(); refresh();
+}
+$("discLoad").onclick = () => discLoad([]);
+$("discLoadSel").onclick = () => discChecked.size ? discLoad([...discChecked]) : ($("discMsg").innerHTML = '<span class="err">Check at least one VM</span>');
+$("discCsv").onclick = async e => {
+  e.preventDefault();
+  const r = await fetch("/api/discovery.csv" + ($("discOnlyImp").checked ? "?impacted=1" : ""), {headers: {"X-VMMIG-Token": TOKEN}});
+  if (!r.ok) return;
+  const b = await r.blob(); const a = document.createElement("a");
+  a.href = URL.createObjectURL(b); a.download = "vmmig_discovery.csv"; a.click();
+};
+pollDiscovery();
 
 async function refresh() {
   const s = await api("/api/state");

@@ -20,7 +20,7 @@ preserving all configuration stored on the system (OS) disk. Region: West Europe
 > [!CAUTION]
 > **⚠️ NOT VALIDATED FOR PRODUCTION. The batch toolkit was written to help the migration team. Review it, test it on non-production VMs and validate it before any production use.**
 
-The toolkit works from a spreadsheet (the *Target Models by Microsoft & Capgemini* format) or a list of resource IDs. For each VM it:
+The toolkit works from a spreadsheet (the *Target Models by Microsoft & Capgemini* format), a list of resource IDs, or an automatic **read-only tenant discovery**. Discovery covers every subscription and VM, flags the VMs hit by the Feb-2027 regional price increase or the legacy v1/v2 price update, proposes target SKUs, and lists the NICs and disks with a per-disk migration effort. For each VM the toolkit:
 - assesses the VM in full (control plane plus in-guest Gen1→Gen2/NVMe checks);
 - lets you pick the target among the proposed sizes;
 - explains why v6/v7 is not possible when that is the case, and proposes the v5 fallback;

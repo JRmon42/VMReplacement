@@ -5,7 +5,7 @@ import json
 from pathlib import Path
 from types import SimpleNamespace
 
-from . import rules, sizes
+from . import discover, rules, sizes
 from .azcli import Az, AzError
 from .collect import SkuCache, SubscriptionResolver, collect, facts_offline, resolve_vm
 from .migrate import Migrator, StepFailed, public_facts, rollback, vm_dir
@@ -77,6 +77,18 @@ class Context:
         self.skus.az = m.az
         return m.migrate(row, assessment["subscription_id"], assessment["resource_group"], row["name"],
                          assessment["target"], assessment, ask=ask)
+
+    def subscriptions(self, echo=None) -> list:
+        return discover.list_subscriptions(self.new_az(echo), self.tenant_id)
+
+    def discover(self, subscription_ids: list, check_skus=False, echo=None) -> dict:
+        """Read-only tenant scan (works in offline and live mode: it only needs `az login`)."""
+        az = self.new_az(echo)
+        names = {s["id"]: s["name"] for s in discover.list_subscriptions(az, self.tenant_id)}
+        unknown = [s for s in subscription_ids if s not in names]
+        if unknown:
+            raise LookupError(f"subscription(s) not visible in tenant {self.tenant_id or '(current)'}: {', '.join(unknown)}")
+        return discover.discover(az, list(subscription_ids), names, check_skus=check_skus, skus=SkuCache(az))
 
     def vm_dir(self, sub, rg, name):
         return vm_dir(self.workdir, sub, rg, name)
