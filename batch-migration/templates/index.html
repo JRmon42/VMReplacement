@@ -30,6 +30,8 @@
   #overlay .box { background: #fff; max-width: 820px; padding: 18px; border-radius: 6px; }
   .err { color: #c00000; font-weight: bold; }
   select { max-width: 330px; }
+  #modeBanner { margin: 10px; padding: 8px 14px; font-weight: bold; font-size: 15px; border-radius: 4px; color: #fff; }
+  #modeBanner.offline { background: #7a3db8; } #modeBanner.dry { background: #d98200; } #modeBanner.live { background: #c00000; }
 </style>
 </head>
 <body>
@@ -45,7 +47,7 @@
 </div>
 
 <header><h1>vmmig - legacy Azure VM sizes &rarr; v6 / v7 (v5 fallback): assessment &amp; migration</h1></header>
-
+<div id="modeBanner"></div>
 <section>
   <b>1. Settings</b><br>
   <label>Mode <select id="mode"><option value="offline">Offline preview (file only, no Azure call)</option>
@@ -266,6 +268,13 @@ async function refresh() {
   if (!s.rows) return;
   $("overlay").style.display = s.acknowledged ? "none" : "flex";
   STATE = s;
+  const mb = $("modeBanner"), st = s.settings || {};
+  if (st.mode !== "live") { mb.className = "offline";
+    mb.textContent = "Current mode: OFFLINE PREVIEW - spreadsheet only, no Azure call. Assess results are provisional and Migrate is disabled. Select 'Live' in Settings."; }
+  else if (st.dry_run) { mb.className = "dry";
+    mb.textContent = "Current mode: LIVE - DRY-RUN - Azure is read, but no change is made (commands are only logged). Untick DRY-RUN in Settings to migrate for real."; }
+  else { mb.className = "live";
+    mb.textContent = "Current mode: LIVE - CHANGES ARE APPLIED TO AZURE (tenant " + (st.tenant || "?") + ")."; }
   if (!refresh.init) {
     refresh.init = true;
     $("mode").value = s.settings.mode; $("tenant").value = s.settings.tenant; $("dryRun").checked = s.settings.dry_run;

@@ -115,7 +115,7 @@ python webapp.py --port 5000 --workdir vmmig-runs
 ```
 
 1. Acknowledge the red warning by typing the confirmation sentence.
-2. **Settings**: offline preview, or live mode (tenant and subscription mapping). Live mode starts in **dry-run**.
+2. **Settings**: offline preview, or live mode (tenant and subscription mapping). Live mode starts in **dry-run**. The app always starts in **offline preview**, so apply the settings again after each restart. A coloured banner under the title shows the current mode: purple = offline preview, orange = live dry-run, red = live with changes applied.
 3. **Upload** the spreadsheet (or any spreadsheet in the same format, or a CSV of resource IDs).
 4. The table lists every VM. You can select VMs one by one or **all in one click**.
 5. **Choose the target size** among the candidates from the spreadsheet. The *Assess* button stays greyed out until a target is selected.
