@@ -246,6 +246,13 @@ class TestRules(unittest.TestCase):
         a = rules.decide(facts_offline(row), "Standard_D2ds_v6", row)
         self.assertEqual(a["status"], rules.INCOMPLETE)
         self.assertTrue(a["os"]["windows"])
+        # lab-style name: OS not guessable -> no 'Linux' wording, and no plain-resize GO across the temp-disk boundary
+        row = {"name": "lab-b1ms-1", "size": "Standard_B1ms", "temp_disk": "Yes - 4GB"}
+        a = rules.decide(facts_offline(row), "Standard_B2ls_v2", row)
+        self.assertEqual(a["status"], rules.INCOMPLETE)
+        self.assertIn("OS_TYPE", [i["code"] for i in a["incomplete"]])
+        a = rules.decide(facts_offline(row), "Standard_D2ds_v6", row)
+        self.assertNotIn("Linux", " ".join(i["message"] for i in a["warnings"]))
 
 
 class TestCreateArgs(unittest.TestCase):

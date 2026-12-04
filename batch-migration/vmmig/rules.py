@@ -223,6 +223,8 @@ def decide(f: dict, target: str | None, row: dict | None = None, _depth: int = 0
             elif mn and ver and ver < mn:
                 v.add("blocker", "LINUX_NVME_OS", f"{fam} {ver[0]}.{ver[1]} is older than the minimum NVMe-supported version ({mn[0]}.{mn[1]})",
                       alt=fallback, alt_reason="v5 supports SCSI")
+            elif not fam and f.get("os_type") is None:
+                v.add("warning", "OS_UNKNOWN", "OS type unknown (offline: not deducible from the VM name) - the live assessment reads it from Azure")
             elif not fam:
                 v.add("warning", "OS_UNKNOWN", "Linux distribution not identified - guest assessment required")
             if f.get("ade"):
@@ -231,6 +233,9 @@ def decide(f: dict, target: str | None, row: dict | None = None, _depth: int = 0
 
     # ---------------------------------------------------------------- guest checks
     guest_needed = needs_gen2 or needs_nvme
+    if f.get("os_type") is None and temp_cross and not guest_needed:
+        v.add("incomplete", "OS_TYPE", "OS type unknown: if the VM is Windows, this change (size with <-> without a temp disk) "
+              "needs a rebuild and guest preparation, not a plain resize - run the live assessment")
     if guest_needed and not g:
         why = "; ".join(f.get("errors") or []) or "guest data not collected"
         v.add("incomplete", "NO_GUEST", f"In-guest checks are mandatory for this path ({why})")
