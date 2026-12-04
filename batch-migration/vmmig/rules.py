@@ -106,6 +106,13 @@ def decide(f: dict, target: str | None, row: dict | None = None, _depth: int = 0
         return _finish(v, f, t, cs, ts, osp, forced=(OUT_OF_SCOPE, "VM belongs to a scale set (Databricks/AKS/VMSS) - migrate through the owning service"))
     if cur_name == t:
         return _finish(v, f, t, cs, ts, osp, forced=(OUT_OF_SCOPE, f"VM already runs {sizes.short(t)}"))
+    listed = sizes.norm(row.get("size")) if row.get("size") else None
+    if cur_name and listed and listed != cur_name and sizes.is_modern(cur_name) and not sizes.is_modern(listed):
+        # spreadsheet row is stale: the VM was already moved off its retiring size
+        return _finish(v, f, t, cs, ts, osp, forced=(OUT_OF_SCOPE,
+            f"VM already runs {sizes.short(cur_name)}, a current-generation size (not retiring) - the spreadsheet still lists "
+            f"{sizes.short(listed)}: already migrated, nothing to do. To move it again (e.g. v5 -> v6 after an OS upgrade), "
+            "load it from a resource-ID CSV instead of the spreadsheet."))
 
     needs_gen2 = not ts.gen1_ok and gen == "V1"
     needs_nvme = ts.nvme_only and (f.get("controller") or "SCSI") != "NVMe"
@@ -264,7 +271,11 @@ def decide(f: dict, target: str | None, row: dict | None = None, _depth: int = 0
                 v.add("action", "PAGEFILE_SPACE", f"{msg}, but C: has only {cfree} GB free (~{need:g} GB needed)")
             else:
                 v.add("info", "PAGEFILE", msg)
-        if g.get("d_user_items"):
+        if g.get("d_on_boot_disk"):
+            v.add("warning", "D_SYSTEM_RESERVED", f"D: is a partition of the OS disk ({g.get('d_label') or 'no label'}, {g.get('d_size_gb')} GB) - "
+                  "typically the old 'System Reserved' partition left with a drive letter after MBR2GPT. Remove its letter "
+                  "(Remove-PartitionAccessPath) so D: is free for the temp/data disk")
+        elif g.get("d_user_items"):
             v.add("warning", "TEMP_DATA", "Files on the temp disk D: are lost at deallocation/resize - copy them elsewhere first if needed: " + ", ".join(g["d_user_items"][:8]))
         if g.get("pending_reboot"):
             v.add("warning", "PENDING_REBOOT", "A Windows reboot is pending - reboot and patch before the migration window")

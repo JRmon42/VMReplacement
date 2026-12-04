@@ -225,6 +225,21 @@ class TestRules(unittest.TestCase):
         self.assertEqual(self.d(facts(size="Standard_D2ds_v6"), "Standard_D2ds_v6")["status"], rules.OUT_OF_SCOPE)
         self.assertEqual(self.d(facts(vmss_id="/x"), "Standard_D2ds_v6")["status"], rules.OUT_OF_SCOPE)
 
+    def test_already_migrated_current_generation(self):
+        # live: spreadsheet says B1ms but the VM already runs its v5 fallback
+        a = self.d(facts(size="Standard_D2lds_v5", guest=WIN_OK), "Standard_D2als_v6", {"size": "Standard_B1ms"})
+        self.assertEqual(a["status"], rules.OUT_OF_SCOPE)
+        self.assertIn("B1ms", a["info"][-1]["message"])
+        self.assertEqual(self.d(facts(size="Standard_B2s_v2"), "Standard_D4als_v6", {"size": "B2ms"})["status"], rules.OUT_OF_SCOPE)
+        # loaded from a resource-ID CSV (no spreadsheet size): a v5 -> v6 move stays allowed
+        self.assertNotEqual(self.d(facts(size="Standard_D2s_v5", guest=WIN_OK), "Standard_D2s_v6")["status"], rules.OUT_OF_SCOPE)
+
+    def test_d_is_old_system_reserved(self):
+        g = dict(WIN_OK, d_on_boot_disk=True, d_label="System Reserved", d_size_gb=0.5, d_user_items=[])
+        codes = [i["code"] for i in self.d(facts(guest=g), "Standard_D2ds_v6")["warnings"]]
+        self.assertIn("D_SYSTEM_RESERVED", codes)
+        self.assertNotIn("TEMP_DATA", codes)
+
     def test_offline_row(self):
         from vmmig.collect import facts_offline
         row = {"name": "azubw00010", "resource_group": "rg", "subscription": "S", "size": "Standard_B2ms", "temp_disk": "Yes - 16GB"}
@@ -357,6 +372,12 @@ class TestWeb(unittest.TestCase):
             c.post("/api/upload", data={"file": (io.BytesIO(csv), "ids.csv")}, headers=H, content_type="multipart/form-data")
             row = c.get("/api/state", headers=H).json["rows"][0]
             self.assertEqual(row["run"]["status"], "failed")
+            self.assertEqual(Path(row["run"]["dir"]), vd)
+            # a failed run that completed no step (e.g. DNS failure at precheck) is not resurfaced
+            (vd / "state.json").write_text(json.dumps({"vm": "vmA", "status": "failed", "done": []}))
+            st.runs.clear()
+            c.post("/api/upload", data={"file": (io.BytesIO(csv), "ids.csv")}, headers=H, content_type="multipart/form-data")
+            self.assertIsNone(c.get("/api/state", headers=H).json["rows"][0]["run"])
 
 
 class AzRetryTests(unittest.TestCase):

@@ -158,7 +158,7 @@ def generation_label(name: str) -> str:
 
 def is_modern(name: str) -> bool:
     p = parse(norm(name) or "")
-    return bool(p) and p["ver"] >= 5 and not (p["family"] == "B" and p["ver"] < 2)
+    return bool(p) and (p["ver"] >= 5 or (p["family"] == "B" and p["ver"] >= 2))
 
 
 # --------------------------------------------------------------------------- transforms

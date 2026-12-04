@@ -68,7 +68,11 @@ Disk and NIC `deleteOption` values are set to `Detach` during the migration, so 
 
 `--mode auto` picks A or B from the migration log.
 
-**Network errors.** A read is retried up to 5 times over about 6 minutes when the network fails: DNS, connection reset or timeout. A change is retried only when it failed before reaching Azure (DNS failure, connection refused or timed out), so it is never sent twice. If the network is still down after the retries, the run stops and `state.json` shows the steps already done. If no step was done, nothing was changed and you can run the migration again.
+**Network errors.** A read is retried up to 5 times over about 6 minutes when the network fails: DNS, connection reset or timeout. A change is retried only when it failed before reaching Azure (DNS failure, connection refused or timed out), so it is never sent twice. If the network is still down after the retries, the run stops and `state.json` shows the steps already done. If no step was done, nothing was changed and you can run the migration again; the web interface does not show such a run again after a restart.
+
+**Already migrated VMs.** If a VM already runs a current size (v5 or later, or Bsv2) while the spreadsheet still lists its old retiring size, the assessment returns `OUT_OF_SCOPE` (already migrated). The *Current* column then shows the live size ("Azure now: …"). To move a v5 VM again, for example to v6 after an OS upgrade, load it from a resource-ID CSV.
+
+**Old System Reserved partition after MBR2GPT.** MBR2GPT keeps the 500 MB *System Reserved* partition as a GPT data partition, and Windows gives it the letter D: at the next boot. That takes D: away from the temp disk or a data disk. Guest preparation B now sets *NoDefaultDriveLetter* on that partition right after the conversion. The assessment reports a VM that is already affected as `D_SYSTEM_RESERVED`, and you can fix it with `Remove-PartitionAccessPath`.
 
 ## Prerequisites and inputs
 
@@ -131,7 +135,7 @@ Live end-to-end validation was run on 2 December 2026 through the **web interfac
 
 | Test | Result |
 |---|---|
-| 27 offline unit tests (`python -m unittest discover -s tests`) | ✅ pass |
+| 32 offline unit tests (`python -m unittest discover -s tests`) | ✅ pass |
 | Web guards: red warning, token (403), acknowledgement (409), wrong phrase, wrong tenant / login tenant (400), file-type check, Assess disabled without a target, Migrate refused when not GO / target changed / wrong confirmation / previous run failed | ✅ |
 | Live assessment of the 20 VMs (Azure side + Run Command in the guest), about 8 min with 4 workers | ✅ 9 GO, 11 NOT_FEASIBLE with reason and alternative (AMD v6 sizes not offered in denmarkeast → Intel v6 twin; WS2016 → v5) |
 | Live DRY-RUN migration | ✅ commands logged, nothing changed |

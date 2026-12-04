@@ -219,7 +219,9 @@ function render() {
     html += `<tr><td><input type="checkbox" data-sel="${r.key}" ${selected.has(r.key) ? "checked" : ""}></td>
       <td><b>${esc(r.name)}</b><div class="small muted">${esc(r.app)}</div>${r.note ? `<div class="small act">${esc(r.note)}</div>` : ""}</td>
       <td>${esc(r.subscription)}<div class="small muted">${esc(r.resource_group)}</div></td>
-      <td>${esc(r.size)}<div class="small muted">${esc(r.size_desc)}</div></td>
+      <td>${esc(r.size)}<div class="small muted">${esc(r.size_desc)}</div>${(() => { const live = ((a && a.current_size) || "").replace("Standard_", "");
+          return live && live.toLowerCase() !== String(r.size || "").replace("Standard_", "").toLowerCase()
+            ? `<div class="small act">Azure now: <b>${esc(live)}</b></div>` : ""; })()}</td>
       <td class="small">CPU ${r.cpu_peak ?? "-"}%<br>Mem ${r.mem_peak ?? "-"}%</td>
       <td><select data-tgt="${r.key}">${opts.join("")}</select></td>
       <td>${status}${run ? `<div class="small">migration: <b>${esc(run.status)}</b></div>` : ""}</td>
