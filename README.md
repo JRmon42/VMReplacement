@@ -27,7 +27,7 @@ The toolkit works from a spreadsheet (the *Target Models by Microsoft & Capgemin
 - snapshots every disk and writes a per-VM rollback plan;
 - migrates (dry-run by default) and rolls back.
 
-See [batch-migration/README.md](batch-migration/README.md).
+See [batch-migration/README.md](batch-migration/README.md): [What has been done](batch-migration/README.md#what-has-been-done) · [What it does](batch-migration/README.md#what-it-does) · [How to deploy](batch-migration/README.md#how-to-deploy) · [How to use](batch-migration/README.md#how-to-use-web-interface) · [Test status](batch-migration/README.md#test-status).
 
 
 | # | Script | Scope | Method |
