@@ -439,13 +439,16 @@ def create_app(state: State | None = None, token: str | None = None) -> Flask:
         import csv
         buf = io.StringIO()
         w = csv.writer(buf, delimiter=";")
-        w.writerow(["VM", "Current", "Target", "Status", "Path", "Reasons", "Alternative", "Alternative reason", "Migration"])
+        w.writerow(["VM", "Current", "Target", "Status", "Path", "Reasons", "Alternative", "Alternative reason", "Migration",
+                    "Price impact Feb-2027", "Price impact details"])
         with S.lock:
             for k in S.order:
                 a = S.assess.get(k) or {}
                 reasons = " | ".join(i["message"] for x in ("blockers", "actions", "incomplete") for i in a.get(x) or [])
                 w.writerow([S.rows[k]["name"], S.rows[k]["size"], a.get("target"), a.get("status"), a.get("path"), reasons,
-                            a.get("alternative"), a.get("alternative_reason"), (S.runs.get(k) or {}).get("status")])
+                            a.get("alternative"), a.get("alternative_reason"), (S.runs.get(k) or {}).get("status"),
+                            "+".join((a.get("price_impact") or {}).get("codes") or []),
+                            (a.get("price_impact") or {}).get("summary")])
         return app.response_class(buf.getvalue(), mimetype="text/csv",
                                   headers={"Content-Disposition": "attachment; filename=vmmig_assessment.csv"})
 

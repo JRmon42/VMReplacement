@@ -33,6 +33,8 @@ For each VM listed in a spreadsheet (the *Target Models by Microsoft & Capgemini
 | `NOT_FEASIBLE` | The chosen target cannot work. The reason is shown with a **suggested alternative** (usually the v5 equivalent). |
 | `OUT_OF_SCOPE` | The VM is already on a current size, or the data is not usable. |
 
+Every assessment also reports the **Feb-2027 price impact** (`price_impact` in the JSON, `PRICE_2027` info line, extra CSV columns): the current size is checked against the regional increase (same rules and source as the tenant discovery below) and the legacy v1/v2 price update, and the chosen target is checked against the regional increase too. The price impact is informational: it never changes the verdict.
+
 ### Migration paths
 
 | Path | When | Steps |
@@ -118,8 +120,9 @@ python vmmig_cli.py discover --all-subscriptions --only-impacted --out impacted.
 
 `vmmig/pdf_report.py` fills a landscape A4 PDF (reportlab, no system library needed) from the assessment results:
 
+- Feb-2027 price impact of every assessed VM (regional increase and/or v1/v2 legacy update) and whether the chosen target is itself subject to the regional increase;
 - cover page with KPI cards (VMs, Go, Action required, Not feasible, Incomplete), scope and the "not validated for production" warning;
-- charts: verdict pie, migration paths, current vs target capacity (vCPU / memory), series moves, OS split, top findings;
+- charts: verdict pie, migration paths, current vs target capacity (vCPU / memory), series moves, price impact, top findings;
 - VM overview table with coloured verdicts, key findings and suggested alternative (plus the migration status when a run exists);
 - one detail card per VM: current / target spec, OS, generation, security type, controller, blockers / actions / missing / warnings / info, migration plan;
 - when a tenant discovery was run: price-impact and disk-effort pies, impacted VMs by region and series, impacted VM table with proposed targets, disks and effort.
@@ -180,7 +183,7 @@ python webapp.py --port 5000 --workdir vmmig-runs
 3. **Discover** the tenant (panel 2a, see above) and send the impacted VMs to the table, **or upload** the spreadsheet (or any spreadsheet in the same format, or a CSV of resource IDs).
 4. The table lists every VM. You can select VMs one by one or **all in one click**.
 5. **Choose the target size** among the candidates from the spreadsheet. The *Assess* button stays greyed out until a target is selected.
-6. **Assess**: the verdict is shown under each VM. If the target will not work, the reason and a **doable alternative** are shown, and one click applies the alternative.
+6. **Assess**: the verdict is shown under each VM, with its **Feb-2027 price impact** badge (`€ +9% region`, `€ legacy v1/v2` or `€ not impacted`, plus `target +x%` when the chosen target is itself in the regional increase; hover for details). If the target will not work, the reason and a **doable alternative** are shown, and one click applies the alternative.
 7. **Migrate** is only enabled after an assessment confirmed feasibility (GO). It requires typing a confirmation, and is dry-run unless live execution is explicitly enabled.
 8. Download `report.csv`, or **export the PDF report** (link under the VM table once a VM is assessed). Rollback is available per migrated VM.
 
@@ -190,7 +193,7 @@ Live end-to-end validation was run on 2 December 2026 through the **web interfac
 
 | Test | Result |
 |---|---|
-| 33 offline unit tests (`python -m unittest discover -s tests`), including discovery (price-impact rules, target sizing, disk effort, Resource Graph join, web endpoints) and the PDF report (generator + `/api/report.pdf`) | ✅ pass |
+| 34 offline unit tests (`python -m unittest discover -s tests`), including discovery (price-impact rules, target sizing, disk effort, Resource Graph join, web endpoints) and the PDF report (generator + `/api/report.pdf`) | ✅ pass |
 | Live **read-only** tenant discovery (3 subscriptions, CLI and web API, with and without the SKU availability check, xlsx / csv / json output) | ✅ |
 | Web guards: red warning, token (403), acknowledgement (409), wrong phrase, wrong tenant / login tenant (400), file-type check, Assess disabled without a target, Migrate refused when not GO / target changed / wrong confirmation / previous run failed | ✅ |
 | Live assessment of the 20 VMs (Azure side + Run Command in the guest), about 8 min with 4 workers | ✅ 9 GO, 11 NOT_FEASIBLE with reason and alternative (AMD v6 sizes not offered in denmarkeast → Intel v6 twin; WS2016 → v5) |

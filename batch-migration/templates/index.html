@@ -249,6 +249,13 @@ function items(a) {
   return out.join("");
 }
 
+function priceBadges(p) {
+  if (!p) return "";
+  const b = p.codes.map(c => `<span class="badge imp-${esc(c)}" title="${esc(p.summary)}">${c === "REGIONAL_2027" ? "&#8364; +" + (p.regional_pct ?? "") + "% region" : c === "LEGACY_V1V2" ? "&#8364; legacy v1/v2" : "&#8364; not impacted"}</span>`).join(" ");
+  const t = (p.target_codes || []).includes("REGIONAL_2027") ? ` <span class="small muted" title="${esc(p.summary)}">target +${p.target_regional_pct}%</span>` : "";
+  return `<div style="margin-top:3px">${b}${t}</div>`;
+}
+
 function render() {
   const tb = $("rows"); const rows = visibleRows(); let html = "";
   $("pdfBox").style.display = STATE.rows.some(r => r.assessment && r.assessment.status) ? "" : "none";
@@ -260,7 +267,7 @@ function render() {
     opts.push(`<option value="__custom">other size...</option>`);
     const fresh = a && a.target === t;
     const status = r.busy ? `<span class="badge running">RUNNING</span>` :
-      (a ? `<span class="badge ${a.status}">${a.status}</span>${fresh ? "" : ' <span class="small muted">(for ' + esc((a.target||"").replace("Standard_","")) + ")</span>"}${a.provisional ? ' <span class="small muted">provisional</span>' : ""}` : "");
+      (a ? `<span class="badge ${a.status}">${a.status}</span>${fresh ? "" : ' <span class="small muted">(for ' + esc((a.target||"").replace("Standard_","")) + ")</span>"}${a.provisional ? ' <span class="small muted">provisional</span>' : ""}${priceBadges(a.price_impact)}` : "");
     const canMig = fresh && a.status === "GO" && !r.busy && $("mode").value === "live";
     const canRb = run && !r.busy && (run.done || []).length > 0;
     html += `<tr><td><input type="checkbox" data-sel="${r.key}" ${selected.has(r.key) ? "checked" : ""}></td>

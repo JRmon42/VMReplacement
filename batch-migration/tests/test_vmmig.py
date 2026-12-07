@@ -336,6 +336,20 @@ ARG_NICS = [{"id": "nic1", "name": "vm1-nic", "vm": VM_ID.lower(), "accel": True
 
 
 class TestDiscover(unittest.TestCase):
+    def test_price_impact_in_assessment(self):
+        a = rules.decide(facts(guest=WIN_OK), "Standard_D2ads_v6")  # B2ms in westeurope
+        p = a["price_impact"]
+        self.assertEqual((p["codes"], p["target_codes"], p["target_regional_pct"]), (["LEGACY_V1V2"], ["REGIONAL_2027"], 9))
+        self.assertTrue(any(i["code"] == "PRICE_2027" for i in a["info"]))
+        p = rules.decide(facts(size="Standard_D4s_v5", location="northeurope", guest=WIN_OK), "Standard_D4ds_v6")["price_impact"]
+        self.assertEqual((p["codes"], p["regional_pct"], p["legacy"]), (["REGIONAL_2027"], 17, False))
+        p = discover.price_impact("Standard_DS2_v2", "Standard_D2s_v7", "francecentral")
+        self.assertEqual((p["codes"], p["target_codes"]), (["LEGACY_V1V2"], ["NOT_IMPACTED"]))  # Dsv7 excluded
+        self.assertIn("excluded", p["summary"])
+        p = discover.price_impact("Standard_D4s_v5", None, "swedencentral")
+        self.assertFalse(p["impacted"])
+        self.assertIn("not evaluated", discover.price_impact("Standard_A2_v2", None, None)["summary"])
+
     def test_impact_rules(self):
         cases = [("Standard_DS2_v2", "westeurope", ["LEGACY_V1V2"], None),      # excluded from regional, legacy instead
                  ("Standard_D4s_v5", "northeurope", ["REGIONAL_2027"], 17),

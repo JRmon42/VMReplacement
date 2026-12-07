@@ -168,7 +168,8 @@ def write_report(workdir, results):
     with open(p, "w", newline="", encoding="utf-8-sig") as f:
         w = csv.writer(f, delimiter=";")
         w.writerow(["VM", "Subscription", "Resource group", "Current", "Target", "Status", "Path", "OS", "Generation",
-                    "Blockers", "Actions", "Missing", "Warnings", "Alternative", "Alternative reason"])
+                    "Blockers", "Actions", "Missing", "Warnings", "Alternative", "Alternative reason",
+                    "Price impact Feb-2027", "Price impact details"])
         for a in results:
             os_ = a.get("os") or {}
             w.writerow([a.get("vm"), a.get("subscription_id"), a.get("resource_group"), a.get("current_size"), a.get("target"),
@@ -177,7 +178,8 @@ def write_report(workdir, results):
                         " | ".join(i["message"] for i in a.get("actions") or []),
                         " | ".join(i["message"] for i in a.get("incomplete") or []),
                         " | ".join(i["message"] for i in a.get("warnings") or []),
-                        a.get("alternative"), a.get("alternative_reason")])
+                        a.get("alternative"), a.get("alternative_reason"),
+                        "+".join((a.get("price_impact") or {}).get("codes") or []), (a.get("price_impact") or {}).get("summary")])
     (Path(workdir) / "assessment_report.json").write_text(json.dumps(results, indent=2, default=str), encoding="utf-8")
     print(f"\nReport: {p}")
     try:

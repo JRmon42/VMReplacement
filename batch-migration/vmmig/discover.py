@@ -107,6 +107,40 @@ def impact(size: str | None, location: str | None) -> dict:
     return out
 
 
+def price_impact(current: str | None, target: str | None, location: str | None) -> dict:
+    """Feb-2027 price impact of a VM (current size) and of its chosen target size in the VM region."""
+    cur = impact(current, location)
+    tgt = impact(target, location) if target else None
+    codes = [c for c in cur["codes"] if c != IMPACT_NONE]
+    loc = (location or "").lower().replace(" ", "") or None
+    parts = []
+    if IMPACT_LEGACY in codes:
+        parts.append("legacy v1/v2 price update")
+    if IMPACT_REGIONAL in codes:
+        parts.append(f"+{cur['regional_pct']}% regional increase in {loc}")
+    if not loc:
+        summary = ("legacy v1/v2 price update (region unknown: regional increase not evaluated)" if codes
+                   else "region unknown: regional increase not evaluated")
+    elif codes:
+        summary = f"{sizes.short(sizes.norm(current))} is impacted from {EFFECTIVE_2027}: " + " + ".join(parts)
+    else:
+        summary = f"{sizes.short(sizes.norm(current) or '?')} is not impacted by the {EFFECTIVE_2027} price changes"
+    if tgt:
+        tn = sizes.short(sizes.norm(target))
+        if IMPACT_REGIONAL in tgt["codes"]:
+            summary += f"; target {tn} is also subject to the +{tgt['regional_pct']}% regional increase"
+        elif IMPACT_LEGACY in tgt["codes"]:
+            summary += f"; target {tn} is itself a legacy v1/v2 size"
+        elif tgt.get("excluded_2027") and loc in REGION_INCREASE_2027:
+            summary += f"; target {tn} is excluded from the regional increase"
+        else:
+            summary += f"; target {tn} is not impacted"
+    return {"impacted": bool(codes), "codes": codes or [IMPACT_NONE], "regional_pct": cur["regional_pct"],
+            "legacy": IMPACT_LEGACY in codes, "regional": IMPACT_REGIONAL in codes, "location": loc,
+            "target_codes": tgt["codes"] if tgt else None, "target_regional_pct": tgt["regional_pct"] if tgt else None,
+            "effective": EFFECTIVE_2027, "source": SOURCE_2027, "summary": summary}
+
+
 # --------------------------------------------------------------------------- target proposal
 _RATIO = {"D": 4, "DS": 4, "E": 8, "F": 2, "FS": 2, "A": 2, "L": 8, "G": 14, "GS": 14, "B": 4}
 # v1 / v2 D, DS and G names do not encode the vCPU count (D11 = 2 vCPU memory-optimised, G1 = 2 vCPU ...)
@@ -504,6 +538,6 @@ def csv_rows(rows: list[dict]):
                r["disk_effort"]]
 
 
-__all__ = ["REGION_INCREASE_2027", "EXCLUDED_SERIES_2027", "series", "impact", "is_legacy_v1v2", "propose_targets",
+__all__ = ["REGION_INCREASE_2027", "EXCLUDED_SERIES_2027", "series", "impact", "price_impact", "is_legacy_v1v2", "propose_targets",
            "disk_effort", "build_report", "summarize", "discover", "list_subscriptions", "to_vmrows", "csv_rows",
            "CSV_HEADER"]

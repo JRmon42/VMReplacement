@@ -58,7 +58,9 @@ class Context:
             return {"vm": row["name"], "target": target, "status": rules.INCOMPLETE, "path": None, "flags": {},
                     "blockers": [], "actions": [], "warnings": [], "info": [], "plan": [],
                     "incomplete": [{"kind": "incomplete", "code": "AZURE", "message": str(e)[:600]}],
-                    "alternative": None, "alternative_reason": None, "errors": [str(e)[:600]]}
+                    "alternative": None, "alternative_reason": None, "errors": [str(e)[:600]],
+                    "current_size": row.get("size"),
+                    "price_impact": discover.price_impact(row.get("size"), target, row.get("location"))}
         a = rules.decide(f, target, row)
         a["errors"] = f.get("errors")
         d = vm_dir(self.workdir, sub, rg, row["name"])

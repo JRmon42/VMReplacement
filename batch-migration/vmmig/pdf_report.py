@@ -256,10 +256,12 @@ def stats(entries):
             cap["cur_mem"] += c.get("mem_gb") or 0
             cap["tgt_mem"] += t.get("mem_gb") or 0
     gen = Counter((e.get("generation") or "?") for e in entries if e["status"] != NOT_ASSESSED)
+    price = Counter(_price_label(e) for e in entries if e["status"] != NOT_ASSESSED)
+    tgt_reg = sum(1 for e in entries if "REGIONAL_2027" in ((e.get("price_impact") or {}).get("target_codes") or []))
     needs_gen2 = sum(1 for e in entries if (e.get("flags") or {}).get("needs_gen2"))
     needs_nvme = sum(1 for e in entries if (e.get("flags") or {}).get("needs_nvme"))
     return {"total": len(entries), "status": st, "paths": paths, "moves": moves, "codes": codes, "os": oses,
-            "cap": cap, "gen": gen, "needs_gen2": needs_gen2, "needs_nvme": needs_nvme,
+            "cap": cap, "gen": gen, "price": price, "target_regional": tgt_reg, "needs_gen2": needs_gen2, "needs_nvme": needs_nvme,
             "ready": st.get("GO", 0), "assessed": len(entries) - st.get(NOT_ASSESSED, 0)}
 
 
@@ -361,6 +363,17 @@ def _summary_section(entries, s, width):
     if cap["cur_vcpu"]:
         bullets.append(f"Capacity change for assessed VMs: vCPU {cap['cur_vcpu']} &#8594; <b>{cap['tgt_vcpu']}</b>, "
                        f"memory {cap['cur_mem']:.0f} &#8594; <b>{cap['tgt_mem']:.0f}</b> GiB.")
+    pr = s["price"]
+    imp_n = sum(v for k, v in pr.items() if k not in ("Not impacted", "Unknown"))
+    bullets.insert(0, f"Feb-2027 price changes: <b>{imp_n}</b> assessed VM(s) impacted - "
+                      f"{pr.get('Regional increase', 0)} by the regional increase only, "
+                      f"{pr.get('v1/v2 legacy', 0)} by the v1/v2 legacy update only, "
+                      f"{pr.get('Regional + legacy', 0)} by both; {pr.get('Not impacted', 0)} not impacted"
+                      + (f", {pr['Unknown']} unknown" if pr.get("Unknown") else "") + "."
+                      + (f" {s['target_regional']} chosen target(s) are themselves subject to the regional increase."
+                         if s["target_regional"] else ""))
+    osn = s["os"]
+    bullets.append("OS split: " + ", ".join(f"{k} {v}" for k, v in osn.most_common()) + ".")
     alts = sum(1 for e in entries if e.get("alternative"))
     if alts:
         bullets.append(f"<b>{alts}</b> VM(s) have a suggested alternative target size (see VM details).")
@@ -375,8 +388,8 @@ def _summary_section(entries, s, width):
                        title="Capacity: current vs target"),
         hbar_chart(_counter_sorted(s["moves"], limit=8), w=cw, h=160, color=colors.HexColor("#8661c5"),
                    title="Series move (top 8)", label_w=90),
-        pie_chart(_counter_sorted(s["os"]), {"Windows": AZURE, "Linux": colors.HexColor("#ffb900"),
-                                             "Unknown": colors.grey}, w=cw, h=160, title="Operating system"),
+        pie_chart(_counter_sorted(s["price"], list(PRICE_COLOR)), PRICE_COLOR, w=cw, h=160,
+                  title="Feb-2027 price impact (current size)"),
         hbar_chart(_counter_sorted(s["codes"], limit=8), w=cw, h=160, color=colors.HexColor("#d98200"),
                    title="Top findings", label_w=110),
     ], width, cols=3))
@@ -384,7 +397,7 @@ def _summary_section(entries, s, width):
 
 
 def _vm_table(entries, width):
-    hdr = ["VM", "Resource group", "Current", "Target", "Status", "Path", "Key findings", "Alternative"]
+    hdr = ["VM", "Resource group", "Current", "Target", "Status", "Price impact", "Path", "Key findings", "Alternative"]
     data = [[_p(h, CELL_W) for h in hdr]]
     for e in entries:
         reasons = [i["message"] for k in ("blockers", "actions", "incomplete") for i in e.get(k) or []]
@@ -394,8 +407,10 @@ def _vm_table(entries, width):
             txt = (txt + " | " if txt else "") + f"migration: {e['migration']}"
         data.append([_p(e.get("vm")), _p(e.get("resource_group")), _p(_short(e.get("current_size"))),
                      _p(_short(e.get("target"))), _status_cell(e["status"]),
+                     _p(_price_text(e), ParagraphStyle("pr", parent=CELL, fontName="Helvetica-Bold",
+                                                       textColor=PRICE_COLOR.get(_price_label(e), DARK))),
                      _p(PATH_LABEL.get(e.get("path"), e.get("path")) if e.get("path") else ""), _p(txt), _p(alt)])
-    fr = [0.13, 0.11, 0.09, 0.09, 0.1, 0.12, 0.27, 0.09]
+    fr = [0.12, 0.1, 0.08, 0.08, 0.1, 0.11, 0.11, 0.22, 0.08]
     t = Table(data, colWidths=[width * f for f in fr], repeatRows=1)
     t.setStyle(TableStyle(_table_style()))
     return [Paragraph("VM overview", H1), t]
@@ -420,6 +435,8 @@ def _vm_detail(e, width):
         ["Generation", e.get("generation") or "?", "Security / controller",
          f"{e.get('security_type') or 'Standard'} / {e.get('controller') or '?'}"],
     ]
+    if e.get("price_impact"):
+        facts.append(["Price impact (Feb-2027)", _price_text(e), "Details", e["price_impact"].get("summary") or ""])
     if e.get("alternative"):
         facts.append(["Alternative", _short(e["alternative"]), "Why", e.get("alternative_reason") or ""])
     if e.get("migration"):
@@ -427,7 +444,7 @@ def _vm_detail(e, width):
     ft = Table([[_p(a, ParagraphStyle("k", parent=CELL, textColor=colors.HexColor("#555555"))), _p(b),
                  _p(cc, ParagraphStyle("k2", parent=CELL, textColor=colors.HexColor("#555555"))), _p(d)]
                 for a, b, cc, d in facts], colWidths=[width * f for f in (0.16, 0.30, 0.18, 0.36)])
-    ft.setStyle(TableStyle([("BACKGROUND", (0, 0), (-1, -1), LIGHT), ("LINEBELOW", (0, 0), (-1, -1), 0.3, GRID),
+    ft.setStyle(TableStyle([("VALIGN", (0, 0), (-1, -1), "TOP"), ("BACKGROUND", (0, 0), (-1, -1), LIGHT), ("LINEBELOW", (0, 0), (-1, -1), 0.3, GRID),
                             ("TOPPADDING", (0, 0), (-1, -1), 2), ("BOTTOMPADDING", (0, 0), (-1, -1), 2)]))
     parts = [head, Spacer(1, 3), ft]
     tags = (("blockers", "BLOCKER", STATUS_COLOR["NOT_FEASIBLE"]), ("actions", "ACTION", STATUS_COLOR["ACTION_REQUIRED"]),
@@ -436,6 +453,8 @@ def _vm_detail(e, width):
     rows = []
     for k, tag, col in tags:
         for i in e.get(k) or []:
+            if i.get("code") == "PRICE_2027":
+                continue  # already shown in the facts table
             rows.append((tag, col, i.get("code") or "", i.get("message") or ""))
     if rows:
         tt = Table([[Table([[Paragraph(tag, CELL_W)]], style=[("BACKGROUND", (0, 0), (-1, -1), col),
@@ -457,6 +476,30 @@ def _impact_label(r):
     return "Regional + legacy" if reg and leg else "Regional increase" if reg else "v1/v2 legacy" if leg else "Not impacted"
 
 
+PRICE_COLOR = {"Not impacted": colors.HexColor("#1e7e34"), "Regional increase": AZURE,
+               "v1/v2 legacy": colors.HexColor("#d98200"), "Regional + legacy": colors.HexColor("#c00000"),
+               "Unknown": colors.HexColor("#bbbbbb")}
+
+
+def _price_label(e):
+    p = e.get("price_impact")
+    if not p:
+        return "Unknown"
+    return _impact_label({"impact": p})
+
+
+def _price_text(e):
+    p = e.get("price_impact")
+    if not p:
+        return "-"
+    lab = _price_label(e)
+    if p.get("regional"):
+        lab += f" +{p.get('regional_pct')}%"
+    if "REGIONAL_2027" in (p.get("target_codes") or []):
+        lab += f" (target +{p.get('target_regional_pct')}%)"
+    return lab
+
+
 def _discovery_section(disc, width):
     rows = disc.get("rows") or []
     s = disc.get("summary") or {}
@@ -473,10 +516,7 @@ def _discovery_section(disc, width):
         else:
             imp["Not impacted"] += 1
     story.append(_grid([
-        pie_chart(_counter_sorted(imp), {"Not impacted": colors.HexColor("#1e7e34"), "Regional increase": AZURE,
-                                         "v1/v2 legacy": colors.HexColor("#d98200"),
-                                         "Regional + legacy": colors.HexColor("#c00000")},
-                  w=cw, h=150, title="Price impact"),
+        pie_chart(_counter_sorted(imp), PRICE_COLOR, w=cw, h=150, title="Price impact"),
         pie_chart([(k, v) for k, v in (s.get("disk_effort") or {}).items()], EFFORT_COLOR, w=cw, h=150,
                   title="Disk migration effort (impacted VMs)"),
         hbar_chart(sorted((s.get("by_region") or {}).items(), key=lambda x: -x[1]), w=cw, title="Impacted by region"),
