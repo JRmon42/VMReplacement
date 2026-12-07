@@ -393,6 +393,29 @@ class TestDiscover(unittest.TestCase):
         self.assertEqual(back[0].candidates[0]["labels"], [vr[0].candidates[0]["labels"][0]])
 
 
+class TestPdfReport(unittest.TestCase):
+    def test_build_pdf_all_verdicts_and_discovery(self):
+        try:
+            from vmmig import pdf_report
+        except ImportError:
+            self.skipTest("reportlab not installed")
+        res = [rules.decide(facts(guest=WIN_OK), "Standard_D2ads_v6"),
+               rules.decide(facts(os_type="Linux", guest=LNX_OK), "Standard_D2ads_v6"),
+               rules.decide(facts(), "Standard_D2ads_v6"),
+               rules.decide(facts(ephemeral_os=True), "Standard_D2ads_v6"),
+               rules.decide(facts(), "Standard_Nope_v9")]
+        rows = discover.build_report(ARG_VMS, ARG_DISKS, ARG_NICS, {SUB: "Prod"}, {})
+        disc = {"rows": rows, "summary": discover.summarize(rows), "subscriptions": [SUB]}
+        with tempfile.TemporaryDirectory() as d:
+            out = Path(d) / "r.pdf"
+            data = pdf_report.build_pdf(res + [{"vm": "x"}], out, discovery=disc, meta={"source": "unit"})
+            self.assertTrue(data.startswith(b"%PDF") and out.read_bytes() == data)
+            self.assertGreater(data.count(b"/Type /Page"), 4)
+            s = pdf_report.stats(pdf_report.normalize(res + [{"vm": "x"}]))
+            self.assertEqual((s["total"], s["assessed"], s["status"]["NOT_ASSESSED"]), (6, 5, 1))
+            self.assertEqual(sum(s["status"].values()), 6)
+
+
 class TestWeb(unittest.TestCase):
     def test_flow(self):
         import webapp
@@ -468,6 +491,10 @@ class TestWeb(unittest.TestCase):
                              ("tenant discovery", "vm1", "D4ds_v7"))
             vm2 = ARG_VMS[1]["id"]
             self.assertEqual(c.post("/api/discovery/load", json={"ids": [vm2]}, headers=H).json["count"], 1)
+            self.assertEqual(c.get("/api/report.pdf", headers=H).status_code, 400)  # nothing assessed yet
+            st.assess[st.order[0]] = rules.decide(facts(guest=WIN_OK), "Standard_D2ads_v6")
+            r = c.get("/api/report.pdf", headers=H)
+            self.assertEqual((r.status_code, r.mimetype, r.data[:4]), (200, "application/pdf", b"%PDF"))
 
 
 if __name__ == "__main__":

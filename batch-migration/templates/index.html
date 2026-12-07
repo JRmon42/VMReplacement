@@ -116,6 +116,10 @@
     <thead><tr><th></th><th>VM</th><th>Subscription / RG</th><th>Current</th><th>Peaks</th><th>Target size</th><th>Status</th><th>Actions</th></tr></thead>
     <tbody id="rows"></tbody>
   </table>
+  <div id="pdfBox" style="display:none; margin-top:10px; padding:8px 12px; background:#eef6fc; border-left:4px solid #0078d4">
+    <b>Assessment complete?</b> <a id="pdfLink" href="#" style="font-weight:bold">&#128196; Export the assessment report (PDF, with charts)</a>
+    <span class="small muted">- verdicts, migration paths, capacity, findings, per-VM details and the tenant discovery (if run)</span>
+  </div>
 </section>
 
 <section>
@@ -174,6 +178,16 @@ $("reportLink").onclick = async e => {
   const r = await fetch("/api/report.csv", {headers: {"X-VMMIG-Token": TOKEN}});
   const b = await r.blob(); const a = document.createElement("a");
   a.href = URL.createObjectURL(b); a.download = "vmmig_assessment.csv"; a.click();
+};
+$("pdfLink").onclick = async e => {
+  e.preventDefault();
+  const l = $("pdfLink"), txt = l.innerHTML; l.innerHTML = "Building PDF...";
+  try {
+    const r = await fetch("/api/report.pdf", {headers: {"X-VMMIG-Token": TOKEN}});
+    if (!r.ok) { const j = await r.json().catch(() => ({})); $("globalMsg").textContent = j.error || ("PDF export failed: " + r.status); return; }
+    const b = await r.blob(); const a = document.createElement("a");
+    a.href = URL.createObjectURL(b); a.download = "vmmig_assessment.pdf"; a.click();
+  } finally { l.innerHTML = txt; }
 };
 
 function visibleRows() { return STATE.rows.filter(r => !($("hideMigrated").checked && r.note)); }
@@ -237,6 +251,7 @@ function items(a) {
 
 function render() {
   const tb = $("rows"); const rows = visibleRows(); let html = "";
+  $("pdfBox").style.display = STATE.rows.some(r => r.assessment && r.assessment.status) ? "" : "none";
   for (const r of rows) {
     const a = r.assessment, run = r.run, t = chosen[r.key] || "";
     const opts = [`<option value="">-- select target --</option>`].concat(r.candidates.map(c =>

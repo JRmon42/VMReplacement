@@ -112,6 +112,27 @@ python vmmig_cli.py discover --all-subscriptions --only-impacted --out impacted.
 
 `--file` also accepts a `.csv`/`.txt` with one resource ID per line (optional second column: target size).
 
+`assess` writes `assessment_report.csv`, `assessment_report.json` and **`assessment_report.pdf`** in the work folder.
+
+## PDF assessment report
+
+`vmmig/pdf_report.py` fills a landscape A4 PDF (reportlab, no system library needed) from the assessment results:
+
+- cover page with KPI cards (VMs, Go, Action required, Not feasible, Incomplete), scope and the "not validated for production" warning;
+- charts: verdict pie, migration paths, current vs target capacity (vCPU / memory), series moves, OS split, top findings;
+- VM overview table with coloured verdicts, key findings and suggested alternative (plus the migration status when a run exists);
+- one detail card per VM: current / target spec, OS, generation, security type, controller, blockers / actions / missing / warnings / info, migration plan;
+- when a tenant discovery was run: price-impact and disk-effort pies, impacted VMs by region and series, impacted VM table with proposed targets, disks and effort.
+
+Web: after assessing, use **Export the assessment report (PDF, with charts)** under the VM table (`GET /api/report.pdf`).
+Standalone, from saved results:
+
+```powershell
+python -m vmmig.pdf_report --out report.pdf vmmig-runs/assessment_report.json
+python -m vmmig.pdf_report --out report.pdf vmmig-runs/                       # every */assessment.json below
+python -m vmmig.pdf_report --out report.pdf --discovery discovery.json vmmig-runs/
+```
+
 ## Tenant discovery (price-impact scan)
 
 `discover` (CLI) and panel **2a. Discover from the tenant** (web UI) scan the tenant automatically instead of starting from a
@@ -161,7 +182,7 @@ python webapp.py --port 5000 --workdir vmmig-runs
 5. **Choose the target size** among the candidates from the spreadsheet. The *Assess* button stays greyed out until a target is selected.
 6. **Assess**: the verdict is shown under each VM. If the target will not work, the reason and a **doable alternative** are shown, and one click applies the alternative.
 7. **Migrate** is only enabled after an assessment confirmed feasibility (GO). It requires typing a confirmation, and is dry-run unless live execution is explicitly enabled.
-8. Download `report.csv`. Rollback is available per migrated VM.
+8. Download `report.csv`, or **export the PDF report** (link under the VM table once a VM is assessed). Rollback is available per migrated VM.
 
 ## Test status
 
@@ -169,7 +190,7 @@ Live end-to-end validation was run on 2 December 2026 through the **web interfac
 
 | Test | Result |
 |---|---|
-| 32 offline unit tests (`python -m unittest discover -s tests`), including discovery (price-impact rules, target sizing, disk effort, Resource Graph join, web endpoints) | ✅ pass |
+| 33 offline unit tests (`python -m unittest discover -s tests`), including discovery (price-impact rules, target sizing, disk effort, Resource Graph join, web endpoints) and the PDF report (generator + `/api/report.pdf`) | ✅ pass |
 | Live **read-only** tenant discovery (3 subscriptions, CLI and web API, with and without the SKU availability check, xlsx / csv / json output) | ✅ |
 | Web guards: red warning, token (403), acknowledgement (409), wrong phrase, wrong tenant / login tenant (400), file-type check, Assess disabled without a target, Migrate refused when not GO / target changed / wrong confirmation / previous run failed | ✅ |
 | Live assessment of the 20 VMs (Azure side + Run Command in the guest), about 8 min with 4 workers | ✅ 9 GO, 11 NOT_FEASIBLE with reason and alternative (AMD v6 sizes not offered in denmarkeast → Intel v6 twin; WS2016 → v5) |
@@ -185,6 +206,7 @@ Live end-to-end validation was run on 2 December 2026 through the **web interfac
 | **Rollback B** from Gen2/TL/NVMe v6 back to the original Gen1 size (A2_v2, F2s_v2, DS2_v2), and **rollback B with `restore_data`** (B4ms) | ✅ Gen1 (V1) MBR disk, Standard security, boots, data disk attached, deleteOption restored |
 | Web server restart: previous runs re-attached from the work folder, rollback still available | ✅ |
 | `report.csv` | ✅ |
+| PDF report generated from the live assessment results (`python -m vmmig.pdf_report vmmig-runs/`) | ✅ |
 | `linux_assess.sh` / `linux_post.sh` executed on Ubuntu (WSL), `bash -n` on all shell scripts, PowerShell parser on all `.ps1` | ✅ |
 
 Not validated live: **Linux** migrations (`linux_prep.sh`, in-place NVMe resize), Windows Server 2012 R2, VMs in availability sets / zones / with Azure Backup, Azure Disk Encryption or locks, and the CLI `--execute` path (it shares the same code as the web interface).

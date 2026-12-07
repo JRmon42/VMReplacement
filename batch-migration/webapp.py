@@ -449,6 +449,24 @@ def create_app(state: State | None = None, token: str | None = None) -> Flask:
         return app.response_class(buf.getvalue(), mimetype="text/csv",
                                   headers={"Content-Disposition": "attachment; filename=vmmig_assessment.csv"})
 
+    @app.get("/api/report.pdf")
+    def report_pdf():
+        guard(ack=False)
+        from vmmig import pdf_report
+        with S.lock:
+            if not S.assess:
+                return jsonify(ok=False, error="Assess at least one VM before exporting the report"), 400
+            keys = list(S.order)
+            rows = {k: dict(S.rows[k]) for k in keys}
+            assess = {k: S.assess[k] for k in keys if k in S.assess}
+            runs = {k: S.runs[k] for k in keys if k in S.runs}
+            d = S.discovery or {}
+            disc = d.get("result") if d.get("status") == "done" else None
+            source = S.filename
+        data = pdf_report.build_pdf(assess, rows=rows, runs=runs, discovery=disc, meta={"source": source})
+        return app.response_class(data, mimetype="application/pdf",
+                                  headers={"Content-Disposition": "attachment; filename=vmmig_assessment.pdf"})
+
     return app
 
 

@@ -180,6 +180,14 @@ def write_report(workdir, results):
                         a.get("alternative"), a.get("alternative_reason")])
     (Path(workdir) / "assessment_report.json").write_text(json.dumps(results, indent=2, default=str), encoding="utf-8")
     print(f"\nReport: {p}")
+    try:
+        from vmmig import pdf_report
+    except ImportError:
+        print("   (PDF report skipped: pip install reportlab)")
+        return
+    pdf = Path(workdir) / "assessment_report.pdf"
+    pdf_report.build_pdf(results, pdf, meta={"source": str(workdir)})
+    print(f"PDF report: {pdf}")
 
 
 # --------------------------------------------------------------------------- commands
