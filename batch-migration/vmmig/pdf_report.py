@@ -32,6 +32,8 @@ from reportlab.platypus import (CondPageBreak, KeepTogether, NextPageTemplate, P
 from xml.sax.saxutils import escape
 
 from . import sizes
+
+EOL_URL = "https://learn.microsoft.com/azure/virtual-machines/sizes/lifecycle/retirements-and-capacity-restrictions"
 from .warning import WARNING_TEXT, WARNING_TITLE
 
 NOT_ASSESSED = "NOT_ASSESSED"
@@ -372,6 +374,16 @@ def _summary_section(entries, s, width):
                       + (f", {pr['Unknown']} unknown" if pr.get("Unknown") else "") + "."
                       + (f" {s['target_regional']} chosen target(s) are themselves subject to the regional increase."
                          if s["target_regional"] else ""))
+    eol_n = [e for e in entries if _eol(e, "current")]
+    if eol_n:
+        dates = Counter(_eol(e, "current")["date"] for e in eol_n)
+        bullets.insert(1, f"End of life announced for <b>{len(eol_n)}</b> current size(s): "
+                          + ", ".join(f"{n} on {d}" for d, n in sorted(dates.items())) + ".")
+    tgt_eol = sum(1 for e in entries if _eol(e, "target"))
+    if tgt_eol:
+        bullets.append(f"<b>{tgt_eol}</b> chosen target size(s) are themselves announced for retirement.")
+    bullets.append(f'Retirement dates: <link href="{EOL_URL}" color="blue">Microsoft Learn - VM size retirements '
+                   f'and capacity restrictions</link> (a date is shown only when one is announced there).')
     osn = s["os"]
     bullets.append("OS split: " + ", ".join(f"{k} {v}" for k, v in osn.most_common()) + ".")
     alts = sum(1 for e in entries if e.get("alternative"))
@@ -397,7 +409,7 @@ def _summary_section(entries, s, width):
 
 
 def _vm_table(entries, width):
-    hdr = ["VM", "Resource group", "Current", "Target", "Status", "Price impact", "Path", "Key findings", "Alternative"]
+    hdr = ["VM", "Resource group", "Current", "Target", "Status", "Price impact / EOL", "Path", "Key findings", "Alternative"]
     data = [[_p(h, CELL_W) for h in hdr]]
     for e in entries:
         reasons = [i["message"] for k in ("blockers", "actions", "incomplete") for i in e.get(k) or []]
@@ -407,8 +419,9 @@ def _vm_table(entries, width):
             txt = (txt + " | " if txt else "") + f"migration: {e['migration']}"
         data.append([_p(e.get("vm")), _p(e.get("resource_group")), _p(_short(e.get("current_size"))),
                      _p(_short(e.get("target"))), _status_cell(e["status"]),
-                     _p(_price_text(e), ParagraphStyle("pr", parent=CELL, fontName="Helvetica-Bold",
-                                                       textColor=PRICE_COLOR.get(_price_label(e), DARK))),
+                     _p(_price_text(e) + (f" - EOL {_eol(e, 'current')['date']}" if _eol(e, "current") else ""),
+                        ParagraphStyle("pr", parent=CELL, fontName="Helvetica-Bold",
+                                       textColor=PRICE_COLOR.get(_price_label(e), DARK))),
                      _p(PATH_LABEL.get(e.get("path"), e.get("path")) if e.get("path") else ""), _p(txt), _p(alt)])
     fr = [0.12, 0.1, 0.08, 0.08, 0.1, 0.11, 0.11, 0.22, 0.08]
     t = Table(data, colWidths=[width * f for f in fr], repeatRows=1)
@@ -437,6 +450,10 @@ def _vm_detail(e, width):
     ]
     if e.get("price_impact"):
         facts.append(["Price impact (Feb-2027)", _price_text(e), "Details", e["price_impact"].get("summary") or ""])
+    if _eol(e, "current") or _eol(e, "target"):
+        cur, tgt = _eol(e, "current"), _eol(e, "target")
+        facts.append(["End of life (current)", cur["date"] if cur else "not announced",
+                      "End of life (target)", tgt["date"] if tgt else "not announced"])
     if e.get("alternative"):
         facts.append(["Alternative", _short(e["alternative"]), "Why", e.get("alternative_reason") or ""])
     if e.get("migration"):
@@ -479,6 +496,11 @@ def _impact_label(r):
 PRICE_COLOR = {"Not impacted": colors.HexColor("#1e7e34"), "Regional increase": AZURE,
                "v1/v2 legacy": colors.HexColor("#d98200"), "Regional + legacy": colors.HexColor("#c00000"),
                "Unknown": colors.HexColor("#bbbbbb")}
+
+
+def _eol(e, which):
+    v = (e.get("end_of_life") or {}).get(which)
+    return v if v and v.get("date") else None
 
 
 def _price_label(e):

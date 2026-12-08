@@ -11,6 +11,7 @@ Azure Storage service price updates in seven Azure regions globally", relayed on
 """
 from __future__ import annotations
 
+import datetime
 import json
 import os
 import re
@@ -105,6 +106,63 @@ def impact(size: str | None, location: str | None) -> dict:
         msgs = msgs or ["not in an impacted region and not a legacy v1/v2 series"]
     out["summary"] = "; ".join(msgs)
     return out
+
+
+# --------------------------------------------------------------------------- retirement (end of life)
+RETIREMENT_SOURCE = ("https://learn.microsoft.com/azure/virtual-machines/sizes/lifecycle/"
+                     "retirements-and-capacity-restrictions")
+_U = "https://azure.microsoft.com/updates?id="
+# series name as returned by series() (lowercase) -> (planned retirement date, status, announcement URL)
+RETIREMENTS = {
+    **{k: ("2028-05-01", "Announced", _U + "485569") for k in ("d", "ds", "dv2", "dsv2", "ls")},
+    **{k: ("2028-11-15", "Announced", _U + "500682")
+       for k in ("av2", "amv2", "bv1", "f", "fs", "fsv2", "g", "gs", "lsv2")},
+    **{k: ("2029-11-15", "Announced", RETIREMENT_SOURCE) for k in ("dv3", "dsv3", "ev3", "esv3")},
+    "a": ("2024-08-31", "Retired", "https://learn.microsoft.com/azure/virtual-machines/sizes/lifecycle/retirement/"
+                                   "av1-series-retirement"),
+    "dcsv2": ("2026-06-30", "Retired", RETIREMENT_SOURCE),
+    "dcsv3": ("2029-10-31", "Announced", RETIREMENT_SOURCE), "dcdsv3": ("2029-10-31", "Announced", RETIREMENT_SOURCE),
+    "ncsv3": ("2025-09-30", "Retired", RETIREMENT_SOURCE), "ncv3": ("2025-09-30", "Retired", RETIREMENT_SOURCE),
+    "ncrsv3": ("2025-09-30", "Retired", RETIREMENT_SOURCE),
+    "nvsv3": ("2026-09-30", "Announced", _U + "516070"), "nvasv4": ("2026-09-30", "Announced", _U + "516070"),
+    "nps": ("2027-05-31", "Announced", _U + "548497"),
+    "hcrs": ("2027-05-31", "Announced", RETIREMENT_SOURCE), "hbrsv2": ("2027-05-31", "Announced", RETIREMENT_SOURCE),
+}
+RETIREMENT_SIZES = {n.lower(): ("2027-03-31", "Announced", RETIREMENT_SOURCE) for n in (
+    "Standard_M192idms_v2", "Standard_M192ids_v2", "Standard_M192ims_v2", "Standard_M192is_v2")}
+_CC_V5 = re.compile(r"^Standard_(DC|EC)\d+a(d)?s_cc_v5$", re.I)
+_BASIC_A = re.compile(r"^(Standard|Basic)_A\d+$", re.I)
+
+
+def retirement(size: str | None, today: str | None = None) -> dict | None:
+    """Announced end-of-life (retirement) of a VM size, or None when no retirement date is published."""
+    n = sizes.norm(size) or (size or "")
+    hit = RETIREMENT_SIZES.get(n.lower())
+    name = sizes.short(n)
+    if not hit and _CC_V5.match(n):
+        hit, name = ("2026-09-01", "Retired", RETIREMENT_SOURCE), "DC/EC cc_v5"
+    if not hit and _BASIC_A.match(size or ""):
+        hit, name = RETIREMENTS["a"], "A (v1)"
+    if not hit:
+        s = series(n)
+        if s and s["name"].lower() in RETIREMENTS:
+            hit, name = RETIREMENTS[s["name"].lower()], s["name"]
+    if not hit:
+        return None
+    date, status, url = hit
+    today = str(today or datetime.date.today().isoformat())
+    if date <= today:
+        status = "Retired"
+    days = (datetime.date.fromisoformat(date) - datetime.date.fromisoformat(today)).days
+    msg = (f"{name} series retired on {date}" if status == "Retired"
+           else f"{name} series retirement announced: end of life on {date} ({days} days left)")
+    return {"date": date, "status": status, "series": name, "days_left": days, "url": url, "summary": msg}
+
+
+def end_of_life(current: str | None, target: str | None = None) -> dict:
+    """Published retirement of the current and target sizes (None when no date is announced)."""
+    return {"current": retirement(current), "target": retirement(target) if target else None,
+            "source": RETIREMENT_SOURCE}
 
 
 def price_impact(current: str | None, target: str | None, location: str | None) -> dict:
@@ -450,7 +508,7 @@ def build_report(vm_recs, disk_recs, nic_recs, sub_names=None, live_by_loc=None)
             "hyperv_gen": vm["hyperv_gen"] or "?", "security_type": r.get("securityType") or "Standard",
             "controller": r.get("controller") or "SCSI", "vmss": bool(r.get("vmss")), "avset": _short_id(r.get("avset")),
             "app": ((r.get("tags") or {}).get("ST-APP-NAME") or ""),
-            "impact": imp, "impacted": impacted,
+            "impact": imp, "impacted": impacted, "eol": retirement(size),
             "targets": propose_targets(size, r.get("osType"), loc, live) if impacted and not r.get("vmss") else [],
             "nics": vm_nics, "disks": rowdisks, "disk_effort": disk_eff,
         })
@@ -496,7 +554,7 @@ def discover(az: Az, subscriptions: list[str], sub_names: dict | None = None, ch
                 log(f"   SKU list failed for {loc} ({sub}): {e}")
     rows = build_report(vms, disks, nics, sub_names, live)
     return {"rows": rows, "summary": summarize(rows), "subscriptions": subscriptions, "sku_checked": bool(live),
-            "source": SOURCE_2027, "regions_2027": REGION_INCREASE_2027, "excluded_2027": EXCLUDED_SERIES_2027}
+            "source": SOURCE_2027, "eol_source": RETIREMENT_SOURCE, "regions_2027": REGION_INCREASE_2027, "excluded_2027": EXCLUDED_SERIES_2027}
 
 
 def to_vmrows(rows: list[dict], only_impacted: bool = True):
@@ -521,7 +579,7 @@ def to_vmrows(rows: list[dict], only_impacted: bool = True):
 
 
 CSV_HEADER = ["Subscription", "Resource group", "VM", "Region", "Size", "Series", "OS", "Power", "Gen", "Controller",
-              "Impact", "Regional increase %", "Impact detail", "Proposed targets", "NICs", "Disks", "Disk effort (max)"]
+              "Impact", "Regional increase %", "Impact detail", "End of life", "Proposed targets", "NICs", "Disks", "Disk effort (max)"]
 
 
 def csv_rows(rows: list[dict]):
@@ -529,6 +587,7 @@ def csv_rows(rows: list[dict]):
         yield [r["subscription"], r["resource_group"], r["name"], r["location"], sizes.short(r["size"] or ""), r["series"],
                f"{r['os_type'] or ''} {r['os']}".strip(), r["power"], r["hyperv_gen"], r["controller"],
                "+".join(r["impact"]["codes"]), r["impact"]["regional_pct"] or "", r["impact"]["summary"],
+               (r.get("eol") or {}).get("date") or "",
                " | ".join(f"{c['short']} ({c['label']}" + (", unavailable" if c["available"] is False else "") + ")"
                           for c in r["targets"]),
                " | ".join(f"{n['name']} " + ",".join(ip["private_ip"] or "" for ip in n["ips"])
@@ -538,6 +597,6 @@ def csv_rows(rows: list[dict]):
                r["disk_effort"]]
 
 
-__all__ = ["REGION_INCREASE_2027", "EXCLUDED_SERIES_2027", "series", "impact", "price_impact", "is_legacy_v1v2", "propose_targets",
+__all__ = ["REGION_INCREASE_2027", "EXCLUDED_SERIES_2027", "series", "impact", "price_impact", "retirement", "end_of_life", "RETIREMENT_SOURCE", "is_legacy_v1v2", "propose_targets",
            "disk_effort", "build_report", "summarize", "discover", "list_subscriptions", "to_vmrows", "csv_rows",
            "CSV_HEADER"]

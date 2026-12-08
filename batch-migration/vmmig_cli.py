@@ -169,7 +169,7 @@ def write_report(workdir, results):
         w = csv.writer(f, delimiter=";")
         w.writerow(["VM", "Subscription", "Resource group", "Current", "Target", "Status", "Path", "OS", "Generation",
                     "Blockers", "Actions", "Missing", "Warnings", "Alternative", "Alternative reason",
-                    "Price impact Feb-2027", "Price impact details"])
+                    "Price impact Feb-2027", "Price impact details", "End of life (current)", "End of life (target)"])
         for a in results:
             os_ = a.get("os") or {}
             w.writerow([a.get("vm"), a.get("subscription_id"), a.get("resource_group"), a.get("current_size"), a.get("target"),
@@ -179,7 +179,9 @@ def write_report(workdir, results):
                         " | ".join(i["message"] for i in a.get("incomplete") or []),
                         " | ".join(i["message"] for i in a.get("warnings") or []),
                         a.get("alternative"), a.get("alternative_reason"),
-                        "+".join((a.get("price_impact") or {}).get("codes") or []), (a.get("price_impact") or {}).get("summary")])
+                        "+".join((a.get("price_impact") or {}).get("codes") or []), (a.get("price_impact") or {}).get("summary"),
+                        ((a.get("end_of_life") or {}).get("current") or {}).get("date"),
+                        ((a.get("end_of_life") or {}).get("target") or {}).get("date")])
     (Path(workdir) / "assessment_report.json").write_text(json.dumps(results, indent=2, default=str), encoding="utf-8")
     print(f"\nReport: {p}")
     try:

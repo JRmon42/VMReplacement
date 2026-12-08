@@ -30,6 +30,7 @@
   #overlay .box { background: #fff; max-width: 820px; padding: 18px; border-radius: 6px; }
   .err { color: #c00000; font-weight: bold; }
   select { max-width: 330px; }
+  .eol { background: #5c2d91; }
   .imp-REGIONAL_2027 { background: #d98200; } .imp-LEGACY_V1V2 { background: #c00000; } .imp-NOT_IMPACTED { background: #888; }
   .eff-None { background: #1e7e34; } .eff-Low { background: #5a9e2f; } .eff-Medium { background: #d98200; }
   .eff-High { background: #c0392b; } .eff-Blocker { background: #6b0000; }
@@ -104,7 +105,8 @@
 
 <section>
   <b>3. VMs</b>
-  <span id="counts" class="muted"></span><br>
+  <span id="counts" class="muted"></span>
+  <span class="small">- <a href="https://learn.microsoft.com/azure/virtual-machines/sizes/lifecycle/retirements-and-capacity-restrictions" target="_blank" rel="noopener">Azure VM size retirement (end of life) dates - Microsoft Learn</a></span><br>
   <button id="selAll">Select all</button> <button id="selNone">Select none</button>
   <label><input id="hideMigrated" type="checkbox" checked> hide already migrated</label>
   | Apply target column to selection: <select id="bulkLabel"></select> <button id="bulkApply">Apply</button>
@@ -256,6 +258,12 @@ function priceBadges(p) {
   return `<div style="margin-top:3px">${b}${t}</div>`;
 }
 
+function eolBadge(e, prefix) {
+  if (!e || !e.date) return "";
+  return ` <a class="badge eol" style="text-decoration:none" href="${esc(e.url || EOL_URL)}" target="_blank" rel="noopener" title="${esc(e.summary)}">${prefix || ""}${e.status === "Retired" ? "retired" : "EOL"} ${esc(e.date)}</a>`;
+}
+const EOL_URL = "https://learn.microsoft.com/azure/virtual-machines/sizes/lifecycle/retirements-and-capacity-restrictions";
+
 function render() {
   const tb = $("rows"); const rows = visibleRows(); let html = "";
   $("pdfBox").style.display = STATE.rows.some(r => r.assessment && r.assessment.status) ? "" : "none";
@@ -267,7 +275,7 @@ function render() {
     opts.push(`<option value="__custom">other size...</option>`);
     const fresh = a && a.target === t;
     const status = r.busy ? `<span class="badge running">RUNNING</span>` :
-      (a ? `<span class="badge ${a.status}">${a.status}</span>${fresh ? "" : ' <span class="small muted">(for ' + esc((a.target||"").replace("Standard_","")) + ")</span>"}${a.provisional ? ' <span class="small muted">provisional</span>' : ""}${priceBadges(a.price_impact)}` : "");
+      (a ? `<span class="badge ${a.status}">${a.status}</span>${fresh ? "" : ' <span class="small muted">(for ' + esc((a.target||"").replace("Standard_","")) + ")</span>"}${a.provisional ? ' <span class="small muted">provisional</span>' : ""}${priceBadges(a.price_impact)}${a.end_of_life ? `<div style="margin-top:3px">${eolBadge(a.end_of_life.current)}${eolBadge(a.end_of_life.target, "target ")}</div>` : ""}` : "");
     const canMig = fresh && a.status === "GO" && !r.busy && $("mode").value === "live";
     const canRb = run && !r.busy && (run.done || []).length > 0;
     html += `<tr><td><input type="checkbox" data-sel="${r.key}" ${selected.has(r.key) ? "checked" : ""}></td>
@@ -369,7 +377,8 @@ function renderDiscovery() {
   $("discTools").style.display = "";
   $("discSource").innerHTML = `Rules: regional increase from 2027-02-01 in ${Object.entries(DISC.regions_2027).map(([k, v]) => esc(k) + " +" + v + "%").join(", ")}; ` +
     `excluded series (no regional increase): ${DISC.excluded_2027.map(esc).join(", ")}. Excluded v1/v2 series get the separate legacy v1/v2 price update instead. ` +
-    `Source: <a href="${esc(DISC.source)}" target="_blank" rel="noopener">${esc(DISC.source)}</a>. Disk effort is rated for a v6/v7 (Gen2 + NVMe) target; v5 / Bsv2 fallbacks keep the disks unchanged.`;
+    `Source: <a href="${esc(DISC.source)}" target="_blank" rel="noopener">${esc(DISC.source)}</a>. Disk effort is rated for a v6/v7 (Gen2 + NVMe) target; v5 / Bsv2 fallbacks keep the disks unchanged. ` +
+    `End-of-life dates (shown only when announced): <a href="${esc(DISC.eol_source || EOL_URL)}" target="_blank" rel="noopener">Microsoft Learn - VM size retirements</a>.`;
   const rows = discVisible();
   $("discRows").innerHTML = rows.map(r => {
     const imp = r.impact.codes.map(c => `<span class="badge imp-${esc(c)}">${c === "REGIONAL_2027" ? "+" + (r.impact.regional_pct ?? "") + "% region" : c === "LEGACY_V1V2" ? "legacy v1/v2" : "not impacted"}</span>`).join(" ");
@@ -381,7 +390,7 @@ function renderDiscovery() {
       <td>${esc(r.subscription)}<br><span class="small muted">${esc(r.resource_group)}</span></td><td>${esc(r.location)}</td>
       <td>${esc((r.size || "").replace("Standard_", ""))}<br><span class="small muted">${esc(r.series || "")} - ${esc(r.generation)}</span></td>
       <td>${esc(r.os_type || "")}<br><span class="small muted">${esc(r.os)} - ${esc(r.hyperv_gen)} / ${esc(r.controller)}${r.security_type !== "Standard" ? " / " + esc(r.security_type) : ""}</span></td>
-      <td>${imp}<br><span class="small muted">${esc(r.impact.summary)}</span></td><td>${tg}</td>
+      <td>${imp}${eolBadge(r.eol)}<br><span class="small muted">${esc(r.impact.summary)}</span></td><td>${tg}</td>
       <td>${r.nics.length}</td><td>${r.disks.length} ${effBadge(r.disk_effort)}</td></tr>`;
     if (open) {
       const nics = r.nics.map(n => `<li><b>${esc(n.name)}</b>${n.accel ? " - Accelerated Networking" : n.accel === false ? " - no AccelNet" : ""}${n.nsg ? " - NSG " + esc(n.nsg) : ""}<br>` +

@@ -35,6 +35,8 @@ For each VM listed in a spreadsheet (the *Target Models by Microsoft & Capgemini
 
 Every assessment also reports the **Feb-2027 price impact** (`price_impact` in the JSON, `PRICE_2027` info line, extra CSV columns): the current size is checked against the regional increase (same rules and source as the tenant discovery below) and the legacy v1/v2 price update, and the chosen target is checked against the regional increase too. The price impact is informational: it never changes the verdict.
 
+When Microsoft has announced a **retirement (end-of-life) date** for the current or target size series, the assessment shows it too (`end_of_life` in the JSON, `EOL` info line, `EOL yyyy-mm-dd` badge in the UI, CSV columns, PDF). Dates come from a built-in table taken from [Microsoft Learn - VM size retirements and capacity restrictions](https://learn.microsoft.com/azure/virtual-machines/sizes/lifecycle/retirements-and-capacity-restrictions); when a size is not listed there, no date is shown. The page links to that Learn article.
+
 ### Migration paths
 
 | Path | When | Steps |
@@ -193,7 +195,7 @@ Live end-to-end validation was run on 2 December 2026 through the **web interfac
 
 | Test | Result |
 |---|---|
-| 34 offline unit tests (`python -m unittest discover -s tests`), including discovery (price-impact rules, target sizing, disk effort, Resource Graph join, web endpoints) and the PDF report (generator + `/api/report.pdf`) | ✅ pass |
+| 35 offline unit tests (`python -m unittest discover -s tests`), including discovery (price-impact rules, target sizing, disk effort, Resource Graph join, web endpoints) and the PDF report (generator + `/api/report.pdf`) | ✅ pass |
 | Live **read-only** tenant discovery (3 subscriptions, CLI and web API, with and without the SKU availability check, xlsx / csv / json output) | ✅ |
 | Web guards: red warning, token (403), acknowledgement (409), wrong phrase, wrong tenant / login tenant (400), file-type check, Assess disabled without a target, Migrate refused when not GO / target changed / wrong confirmation / previous run failed | ✅ |
 | Live assessment of the 20 VMs (Azure side + Run Command in the guest), about 8 min with 4 workers | ✅ 9 GO, 11 NOT_FEASIBLE with reason and alternative (AMD v6 sizes not offered in denmarkeast → Intel v6 twin; WS2016 → v5) |

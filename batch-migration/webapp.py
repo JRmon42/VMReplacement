@@ -440,7 +440,7 @@ def create_app(state: State | None = None, token: str | None = None) -> Flask:
         buf = io.StringIO()
         w = csv.writer(buf, delimiter=";")
         w.writerow(["VM", "Current", "Target", "Status", "Path", "Reasons", "Alternative", "Alternative reason", "Migration",
-                    "Price impact Feb-2027", "Price impact details"])
+                    "Price impact Feb-2027", "Price impact details", "End of life (current)", "End of life (target)"])
         with S.lock:
             for k in S.order:
                 a = S.assess.get(k) or {}
@@ -448,7 +448,9 @@ def create_app(state: State | None = None, token: str | None = None) -> Flask:
                 w.writerow([S.rows[k]["name"], S.rows[k]["size"], a.get("target"), a.get("status"), a.get("path"), reasons,
                             a.get("alternative"), a.get("alternative_reason"), (S.runs.get(k) or {}).get("status"),
                             "+".join((a.get("price_impact") or {}).get("codes") or []),
-                            (a.get("price_impact") or {}).get("summary")])
+                            (a.get("price_impact") or {}).get("summary"),
+                            ((a.get("end_of_life") or {}).get("current") or {}).get("date"),
+                            ((a.get("end_of_life") or {}).get("target") or {}).get("date")])
         return app.response_class(buf.getvalue(), mimetype="text/csv",
                                   headers={"Content-Disposition": "attachment; filename=vmmig_assessment.csv"})
 

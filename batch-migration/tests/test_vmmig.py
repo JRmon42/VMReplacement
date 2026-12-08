@@ -1,3 +1,4 @@
+import datetime
 """Offline unit tests: python -m unittest discover -s tests  (run from batch-migration/)."""
 import io
 import json
@@ -349,6 +350,17 @@ class TestDiscover(unittest.TestCase):
         p = discover.price_impact("Standard_D4s_v5", None, "swedencentral")
         self.assertFalse(p["impacted"])
         self.assertIn("not evaluated", discover.price_impact("Standard_A2_v2", None, None)["summary"])
+
+    def test_end_of_life(self):
+        cases = {"Standard_DS2_v2": "2028-05-01", "Standard_F4s_v2": "2028-11-15", "Standard_D2s_v3": "2029-11-15",
+                 "Standard_DC1s_v3": "2029-10-31", "Standard_D4as_v6": None, "Standard_D4s_v5": None}
+        for size, date in cases.items():
+            self.assertEqual((discover.retirement(size) or {}).get("date"), date, size)
+        self.assertEqual(discover.retirement("Standard_A2", today=datetime.date(2026, 1, 1))["status"], "Retired")
+        a = rules.decide(facts(size="Standard_DS2_v2", guest=WIN_OK), "Standard_D2s_v6")
+        self.assertEqual((a["end_of_life"]["current"]["date"], a["end_of_life"]["target"]), ("2028-05-01", None))
+        self.assertTrue(any(i["code"] == "EOL" for i in a["info"]))
+        self.assertIsNone(rules.decide(facts(size="Standard_D4s_v5", guest=WIN_OK), "Standard_D4s_v6")["end_of_life"]["current"])
 
     def test_impact_rules(self):
         cases = [("Standard_DS2_v2", "westeurope", ["LEGACY_V1V2"], None),      # excluded from regional, legacy instead
