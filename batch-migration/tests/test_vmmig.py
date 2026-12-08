@@ -442,6 +442,18 @@ class TestPdfReport(unittest.TestCase):
             self.assertEqual(sum(s["status"].values()), 6)
 
 
+class TestVersion(unittest.TestCase):
+    def test_parse(self):
+        from vmmig import version
+        self.assertIsNone(version.parse("$Format:%H|%cI$"))
+        self.assertIsNone(version.parse(""))
+        h = "5b7053d" + "0" * 33
+        self.assertEqual(version.parse(f"{h}|2026-12-08T09:15:10+01:00\n"), (h, "2026-12-08T09:15:10+01:00"))
+        info = version._info(h, "2026-12-08T09:15:10+01:00")
+        self.assertEqual((info["short"], info["date"]), ("5b7053d", "2026-12-08 09:15"))
+        self.assertTrue(info["url"].endswith("/commit/" + h))
+
+
 class TestWeb(unittest.TestCase):
     def test_flow(self):
         import webapp
@@ -450,7 +462,9 @@ class TestWeb(unittest.TestCase):
             st.settings["workdir"] = d
             app = webapp.create_app(st, token="T")
             c = app.test_client()
-            self.assertIn(b"NOT VALIDATED FOR PRODUCTION", c.get("/").data)
+            page = c.get("/").data
+            self.assertIn(b"NOT VALIDATED FOR PRODUCTION", page)
+            self.assertIn(b'id="build">commit ', page)
             self.assertEqual(c.post("/api/upload", headers={"X-VMMIG-Token": "T"}).status_code, 409)
             self.assertEqual(c.post("/api/ack", json={"phrase": "I UNDERSTAND"}).status_code, 403)
             self.assertEqual(c.post("/api/ack", json={"phrase": "x"}, headers={"X-VMMIG-Token": "T"}).status_code, 400)

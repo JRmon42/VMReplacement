@@ -22,7 +22,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from flask import Flask, abort, jsonify, render_template, request  # noqa: E402
 
-from vmmig import discover, rules, sizes, spreadsheet, warning  # noqa: E402
+from vmmig import discover, rules, sizes, spreadsheet, version, warning  # noqa: E402
 from vmmig.azcli import Az  # noqa: E402
 from vmmig.service import Context  # noqa: E402
 
@@ -143,7 +143,7 @@ def create_app(state: State | None = None, token: str | None = None) -> Flask:
     @app.get("/")
     def index():
         return render_template("index.html", token=TOKEN, banner=warning.HTML_BANNER, title=warning.WARNING_TITLE,
-                               text=warning.WARNING_TEXT, phrase=warning.CONFIRM_PHRASE)
+                               text=warning.WARNING_TEXT, phrase=warning.CONFIRM_PHRASE, build=version.get())
 
     @app.post("/api/ack")
     def ack():

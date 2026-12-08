@@ -20,6 +20,8 @@
   .brand { display: flex; align-items: center; gap: 14px; min-width: 300px; }
   .brand h1 { font-size: 19px; margin: 0; font-weight: 700; letter-spacing: .2px; }
   .brand .sub { color: var(--muted); font-size: 12.5px; max-width: 380px; }
+  .brand .build { color: var(--muted); font-size: 11.5px; margin-top: 3px; font-family: Consolas, "Cascadia Mono", monospace; }
+  .brand .build a { color: var(--accent); }
   nav.tabs { display: flex; gap: 8px; flex-wrap: wrap; }
   nav.tabs button { background: transparent; color: var(--muted); border: 1px solid var(--border); border-radius: 22px;
                     padding: 9px 16px; font-size: 13px; line-height: 1.2; }
@@ -106,7 +108,10 @@
       <stop offset="0" stop-color="#ffffff"/><stop offset="1" stop-color="#b9c9e6"/></linearGradient></defs>
       <path fill="url(#lg)" d="M20 48h26a11 11 0 0 0 1.5-21.9A15 15 0 0 0 18.6 30 9 9 0 0 0 20 48z"/></svg>
     <div><h1>Azure VM Modernization</h1>
-      <div class="sub">Legacy v1&ndash;v5 sizes &rarr; v6 / v7 (v5 fallback): tenant discovery, Feb-2027 price impact, assessment &amp; migration</div></div>
+      <div class="sub">Legacy v1&ndash;v5 sizes &rarr; v6 / v7 (v5 fallback): tenant discovery, Feb-2027 price impact, assessment &amp; migration</div>
+      <div class="build" id="build">{% if build.commit %}commit <a href="{{ build.url }}" target="_blank" rel="noopener" title="{{ build.commit }} ({{ build.source }})">{{ build.short }}</a>
+        &middot; <span title="{{ build.date_iso }}">{{ build.date }}</span>{% if build.dirty %} &middot; <span style="color: var(--warn)" title="the working tree differs from this commit">+ local changes</span>{% endif %}
+        {% else %}commit unknown <span title="not a git clone nor a GitHub ZIP download">(?)</span>{% endif %}</div></div>
   </div>
   <nav class="tabs" id="tabs">
     <button data-tab="settings">Settings</button>

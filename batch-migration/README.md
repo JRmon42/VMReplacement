@@ -179,7 +179,7 @@ python webapp.py --port 5000 --workdir vmmig-runs
 # open http://127.0.0.1:5000  (bound to localhost only, per-session token)
 ```
 
-The page is a dark dashboard with tabs: **Settings**, **Discover tenant**, **Spreadsheet**, **VMs** (with a VM count) and **Jobs / log**. The header shows the current mode, DRY-RUN, the tenant and the loaded file, plus a **Reload** button. The active tab is remembered, and each tab has its own URL (`#settings`, `#discover`, `#sheet`, `#vms`, `#log`). After an upload or a discovery scan the page switches to the VMs tab.
+The page is a dark dashboard with tabs: **Settings**, **Discover tenant**, **Spreadsheet**, **VMs** (with a VM count) and **Jobs / log**. The header shows the current mode, DRY-RUN, the tenant and the loaded file, plus a **Reload** button. Under the title, the header shows the **GitHub commit** (short hash, linked to the commit on GitHub) and its **commit date**, so you can check which version is running. In a git clone it comes from `git log` (`+ local changes` when files were modified). In a GitHub **Download ZIP** it comes from `vmmig/_version.txt`, which GitHub fills in when it builds the ZIP (the `export-subst` setting in `.gitattributes`). Otherwise it shows `commit unknown`. Restart the web server after updating the code. The active tab is remembered, and each tab has its own URL (`#settings`, `#discover`, `#sheet`, `#vms`, `#log`). After an upload or a discovery scan the page switches to the VMs tab.
 
 1. Acknowledge the red warning by typing the confirmation sentence.
 2. **Settings**: offline preview, or live mode (tenant and subscription mapping). Live mode starts in **dry-run**.
