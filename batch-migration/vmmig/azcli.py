@@ -20,6 +20,26 @@ class AzError(RuntimeError):
         self.cmd, self.code, self.stderr = cmd, code, stderr
 
 
+# The request never reached Azure: safe to retry, even for mutating commands.
+_PRECONNECT_ERRORS = ("name resolution", "failed to resolve", "getaddrinfo failed", "name or service not known",
+                      "nodename nor servname", "failed to establish a new connection", "connecttimeout",
+                      "connection to login.microsoftonline.com timed out", "connection refused",
+                      "network is unreachable", "no route to host")
+# The request may have reached Azure: retried for read-only commands only.
+_NETWORK_ERRORS = _PRECONNECT_ERRORS + ("connection aborted", "connection reset", "remotedisconnected",
+                                        "read timed out", "max retries exceeded", "temporarily unavailable")
+RETRY_DELAYS = (15, 30, 60, 120, 120)
+
+
+def transient_kind(stderr: str):
+    s = (stderr or "").lower()
+    if any(k in s for k in _PRECONNECT_ERRORS):
+        return "preconnect"
+    if any(k in s for k in _NETWORK_ERRORS):
+        return "network"
+    return None
+
+
 def now():
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
@@ -43,6 +63,7 @@ class Az:
         self.log_file = log_file
         self.echo = echo or (lambda *_: None)
         self._lock = threading.Lock()
+        self.retry_delays = RETRY_DELAYS
 
     def log(self, msg: str):
         line = f"{now()} {msg}"
@@ -65,8 +86,17 @@ class Az:
             return None
         self.log(f"{'[CHANGE] ' if mutating else '[read] '}{describe + ': ' if describe else ''}{pretty}")
         t0 = time.time()
-        p = subprocess.run(self.argv0 + cmd, capture_output=True, text=True, timeout=timeout,
-                           encoding="utf-8", errors="replace", env={**os.environ, "AZ_INSTALLER": os.environ.get("AZ_INSTALLER", "MSI")})
+        for attempt, delay in enumerate((*self.retry_delays, None), 1):
+            p = subprocess.run(self.argv0 + cmd, capture_output=True, text=True, timeout=timeout,
+                               encoding="utf-8", errors="replace", env={**os.environ, "AZ_INSTALLER": os.environ.get("AZ_INSTALLER", "MSI")})
+            if p.returncode == 0 or delay is None:
+                break
+            kind = transient_kind(p.stderr)
+            if kind is None or (mutating and kind != "preconnect"):
+                break
+            self.log(f"   -> network error (attempt {attempt}/{len(self.retry_delays) + 1}), retrying in {delay}s: "
+                     f"{p.stderr.strip().splitlines()[-1][:200] if p.stderr.strip() else ''}")
+            time.sleep(delay)
         if p.returncode != 0:
             if not quiet_errors:
                 self.log(f"   -> ERROR rc={p.returncode} {p.stderr.strip()[:600]}")

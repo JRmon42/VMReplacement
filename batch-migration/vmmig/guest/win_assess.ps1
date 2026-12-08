@@ -38,8 +38,10 @@ try {
   $d = Get-Volume -DriveLetter D
   if ($d) {
     $r.d_label = $d.FileSystemLabel; $r.d_size_gb = [math]::Round($d.Size / 1GB, 1)
+    $dPart = Get-Partition -DriveLetter D
+    $r.d_on_boot_disk = ($dPart -and $dPart.DiskNumber -eq $bootDisk.Number)
     $files = @(Get-ChildItem D:\ -Force | Where-Object { $_.Name -notin @('pagefile.sys', 'DATALOSS_WARNING_README.txt', 'System Volume Information', '$RECYCLE.BIN', 'CollectGuestLogsTemp', 'swapfile.sys') })
-    $r.d_user_items = @($files | Select-Object -First 15 | ForEach-Object { $_.Name })
+    if (-not $r.d_on_boot_disk) { $r.d_user_items = @($files | Select-Object -First 15 | ForEach-Object { $_.Name }) }
   }
   $r.hiberfil = Test-Path 'C:\hiberfil.sys'
   $r.shadow_copies = @(Get-CimInstance Win32_ShadowCopy).Count

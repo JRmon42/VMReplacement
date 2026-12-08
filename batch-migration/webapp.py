@@ -91,9 +91,14 @@ def create_app(state: State | None = None, token: str | None = None) -> Flask:
             found = sorted(base.glob(f"*/{rg}/{r['name']}/state.json"), key=lambda p: p.stat().st_mtime)
             if found:
                 try:
-                    S.runs[k] = json.loads(found[-1].read_text(encoding="utf-8"))
+                    st = json.loads(found[-1].read_text(encoding="utf-8"))
                 except (OSError, ValueError):
-                    pass
+                    continue
+                # a failed run with no completed step changed nothing: do not resurface it
+                if st.get("status") == "failed" and not st.get("done"):
+                    continue
+                st.setdefault("dir", str(found[-1].parent))
+                S.runs[k] = st
 
     def new_job(kind, key, fn):
         jid = uuid.uuid4().hex[:10]

@@ -226,12 +226,34 @@ class TestRules(unittest.TestCase):
         self.assertEqual(self.d(facts(size="Standard_D2ds_v6"), "Standard_D2ds_v6")["status"], rules.OUT_OF_SCOPE)
         self.assertEqual(self.d(facts(vmss_id="/x"), "Standard_D2ds_v6")["status"], rules.OUT_OF_SCOPE)
 
+    def test_already_migrated_current_generation(self):
+        # live: spreadsheet says B1ms but the VM already runs its v5 fallback
+        a = self.d(facts(size="Standard_D2lds_v5", guest=WIN_OK), "Standard_D2als_v6", {"size": "Standard_B1ms"})
+        self.assertEqual(a["status"], rules.OUT_OF_SCOPE)
+        self.assertIn("B1ms", a["info"][-1]["message"])
+        self.assertEqual(self.d(facts(size="Standard_B2s_v2"), "Standard_D4als_v6", {"size": "B2ms"})["status"], rules.OUT_OF_SCOPE)
+        # loaded from a resource-ID CSV (no spreadsheet size): a v5 -> v6 move stays allowed
+        self.assertNotEqual(self.d(facts(size="Standard_D2s_v5", guest=WIN_OK), "Standard_D2s_v6")["status"], rules.OUT_OF_SCOPE)
+
+    def test_d_is_old_system_reserved(self):
+        g = dict(WIN_OK, d_on_boot_disk=True, d_label="System Reserved", d_size_gb=0.5, d_user_items=[])
+        codes = [i["code"] for i in self.d(facts(guest=g), "Standard_D2ds_v6")["warnings"]]
+        self.assertIn("D_SYSTEM_RESERVED", codes)
+        self.assertNotIn("TEMP_DATA", codes)
+
     def test_offline_row(self):
         from vmmig.collect import facts_offline
         row = {"name": "azubw00010", "resource_group": "rg", "subscription": "S", "size": "Standard_B2ms", "temp_disk": "Yes - 16GB"}
         a = rules.decide(facts_offline(row), "Standard_D2ds_v6", row)
         self.assertEqual(a["status"], rules.INCOMPLETE)
         self.assertTrue(a["os"]["windows"])
+        # lab-style name: OS not guessable -> no 'Linux' wording, and no plain-resize GO across the temp-disk boundary
+        row = {"name": "lab-b1ms-1", "size": "Standard_B1ms", "temp_disk": "Yes - 4GB"}
+        a = rules.decide(facts_offline(row), "Standard_B2ls_v2", row)
+        self.assertEqual(a["status"], rules.INCOMPLETE)
+        self.assertIn("OS_TYPE", [i["code"] for i in a["incomplete"]])
+        a = rules.decide(facts_offline(row), "Standard_D2ds_v6", row)
+        self.assertNotIn("Linux", " ".join(i["message"] for i in a["warnings"]))
 
 
 class TestCreateArgs(unittest.TestCase):
@@ -533,6 +555,43 @@ class TestWeb(unittest.TestCase):
             c.post("/api/upload", data={"file": (io.BytesIO(csv), "ids.csv")}, headers=H, content_type="multipart/form-data")
             row = c.get("/api/state", headers=H).json["rows"][0]
             self.assertEqual(row["run"]["status"], "failed")
+            self.assertEqual(Path(row["run"]["dir"]), vd)
+            # a failed run that completed no step (e.g. DNS failure at precheck) is not resurfaced
+            (vd / "state.json").write_text(json.dumps({"vm": "vmA", "status": "failed", "done": []}))
+            st.runs.clear()
+            c.post("/api/upload", data={"file": (io.BytesIO(csv), "ids.csv")}, headers=H, content_type="multipart/form-data")
+            self.assertIsNone(c.get("/api/state", headers=H).json["rows"][0]["run"])
+
+
+class AzRetryTests(unittest.TestCase):
+    def _run(self, stderrs, mutating):
+        from unittest import mock
+        from vmmig import azcli
+        az = azcli.Az(dry_run=False, echo=None)
+        az.retry_delays = (0, 0, 0)
+        results = [mock.Mock(returncode=1 if e else 0, stdout="{}", stderr=e or "") for e in stderrs]
+        with mock.patch.object(azcli.subprocess, "run", side_effect=results) as run, mock.patch.object(azcli.time, "sleep"):
+            try:
+                az("vm", "show", mutating=mutating)
+                ok = True
+            except azcli.AzError:
+                ok = False
+        return ok, run.call_count
+
+    DNS = "ERROR: Failed to resolve 'management.azure.com' ([Errno -3] Temporary failure in name resolution)"
+    RESET = "ERROR: ('Connection aborted.', ConnectionResetError(104, 'Connection reset by peer'))"
+
+    def test_read_retried_after_dns_error(self):
+        self.assertEqual(self._run([self.DNS, self.DNS, None], mutating=False), (True, 3))
+
+    def test_change_retried_only_before_connection(self):
+        self.assertEqual(self._run([self.DNS, None], mutating=True), (True, 2))
+        self.assertEqual(self._run([self.RESET, None], mutating=True), (False, 1))
+        self.assertEqual(self._run([self.RESET, None], mutating=False), (True, 2))
+
+    def test_azure_error_not_retried_and_gives_up(self):
+        self.assertEqual(self._run(["ERROR: (ResourceNotFound) not found", None], mutating=False), (False, 1))
+        self.assertEqual(self._run([self.DNS] * 4, mutating=False), (False, 4))
 
 
     def test_discovery_endpoints(self):

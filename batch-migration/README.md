@@ -8,7 +8,22 @@ $\color{red}{\textbf{WARNING: NOT VALIDATED FOR PRODUCTION. Review, test and val
 
 The CLI and the web UI print the same warning. They also ask you to type a confirmation sentence before they do anything.
 
+**Contents:** [What has been done](#what-has-been-done) · [What it does](#what-it-does) · [How to deploy](#how-to-deploy) · [How to use: web interface](#how-to-use-web-interface) · [How to use: command line](#how-to-use-command-line) · [Test status](#test-status) · [Known limitations](#known-limitations)
+
 ---
+
+## What has been done
+
+The toolkit was written to support the STMicroelectronics / Capgemini migration of about 155 VMs off the retiring v1/v2 sizes (Av2, Bv1, Dv2/DSv2, Fsv2…). It turns the per-VM manual procedure (scripts `00`–`12W` at the repository root) into one assessed, repeatable and reversible batch process.
+
+| Date | Version | What changed |
+|---|---|---|
+| 2026-11-30 | `d9c74cc` | First version: Python CLI + local web UI. Spreadsheet loader (*Target Models by Microsoft & Capgemini* format, or a CSV of resource IDs), control-plane and in-guest assessment, decision rules with a doable alternative, snapshots, per-VM rollback plan, dry-run by default, 27 unit tests |
+| 2026-12-02 | `da87e3b` | Fixes from the live end-to-end validation on 20 Gen1 Windows lab VMs: `modernize-rebuild` path (Azure refuses the in-place resize between sizes with and without a SCSI resource disk), staging size for A_v2/D_v2 (no Trusted Launch), Intel v6 twin when AMD v6 is not offered in the region, v5 fallback for WS2016, rollback B with `restore_data`, previous runs re-attached after a restart |
+| 2026-12-03 | `bb7e313` | Always-visible mode banner in the web UI (purple = offline preview, orange = live dry-run, red = live) |
+| 2026-12-03 | `61a7ce2` | `az` calls retried on transient network errors (DNS, reset, timeout); a change is retried only if it never reached Azure. Clearer message when a run failed before any change |
+| 2026-12-04 | `abfd46a` | Already migrated VMs reported `OUT_OF_SCOPE` (spreadsheet still lists the old size) and the live size shown; Bsv2 recognised as current generation; the old *System Reserved* partition no longer takes the letter D: after MBR2GPT; failed runs that changed nothing are no longer shown after a restart |
+| 2026-12-04 | `c1ca080` | Offline preview: when the OS cannot be guessed from the VM name, no misleading "Linux" message and no plain-resize GO |
 
 ## What it does
 
@@ -72,11 +87,53 @@ Disk and NIC `deleteOption` values are set to `Detach` during the migration, so 
 
 `--mode auto` picks A or B from the migration log.
 
-## Prerequisites and inputs
+**Network errors.** A read is retried up to 5 times over about 6 minutes when the network fails: DNS, connection reset or timeout. A change is retried only when it failed before reaching Azure (DNS failure, connection refused or timed out), so it is never sent twice. If the network is still down after the retries, the run stops and `state.json` shows the steps already done. If no step was done, nothing was changed and you can run the migration again; the web interface does not show such a run again after a restart.
 
-- Python 3.10+, `pip install -r requirements.txt`
-- Azure CLI 2.60+ (`az login` is started by the tool if needed)
+**Already migrated VMs.** If a VM already runs a current size (v5 or later, or Bsv2) while the spreadsheet still lists its old retiring size, the assessment returns `OUT_OF_SCOPE` (already migrated). The *Current* column then shows the live size ("Azure now: …"). To move a v5 VM again, for example to v6 after an OS upgrade, load it from a resource-ID CSV.
+
+**Old System Reserved partition after MBR2GPT.** MBR2GPT keeps the 500 MB *System Reserved* partition as a GPT data partition, and Windows gives it the letter D: at the next boot. That takes D: away from the temp disk or a data disk. Guest preparation B now sets *NoDefaultDriveLetter* on that partition right after the conversion. The assessment reports a VM that is already affected as `D_SYSTEM_RESERVED`, and you can fix it with `Remove-PartitionAccessPath`.
+
+## How to deploy
+
+The toolkit is not a service: it runs **on the operator's workstation** (Windows, Linux or WSL) or on an admin jump host with network access to `management.azure.com`. Nothing is installed in Azure or inside the VMs: the guest checks are short scripts sent through *Run Command* and removed by Azure afterwards.
+
+### Prerequisites
+
+- Python 3.10+ and Git.
+- Azure CLI 2.60+ (`az login` is started by the tool if needed).
 - Permissions: *Virtual Machine Contributor* and *Disk Snapshot Contributor* (or Contributor) on the VM resource groups, *Reader* on the subscriptions and on the Recovery Services vaults, plus `Microsoft.Compute/virtualMachines/runCommand/action` for the guest checks.
+- The VMs must be **running** for the assessment (guest checks) and for the migration.
+
+### Installation
+
+```powershell
+git clone https://github.com/JRmon42/VMReplacement.git
+cd VMReplacement/batch-migration
+python -m venv .venv
+.\.venv\Scripts\Activate.ps1          # Linux/WSL: source .venv/bin/activate
+pip install -r requirements.txt      # openpyxl, flask
+python -m unittest discover -s tests # 32 offline tests, no Azure call
+az login --tenant <tenant-id>
+```
+
+To update an existing clone: `git pull`, then restart the web interface.
+
+### Components
+
+| File | Role |
+|---|---|
+| `webapp.py` + `templates/index.html` | Local web interface (Flask, bound to 127.0.0.1, per-session token) |
+| `vmmig_cli.py` | Command-line interface (assess / migrate / rollback / inventory) |
+| `vmmig/spreadsheet.py` | Reads the Capgemini spreadsheet or a CSV of resource IDs, writes the report |
+| `vmmig/collect.py` | Collects the VM facts (control plane + Run Command guest checks) |
+| `vmmig/rules.py` | Decision rules: verdict, reasons, path, step plan, doable alternative (pure, unit-tested) |
+| `vmmig/sizes.py` | Size catalogue and transforms (v6/v7 twin, v5 fallback, staging size) |
+| `vmmig/migrate.py` | Executes the plan, snapshots, rollback A/B |
+| `vmmig/azcli.py` | Wrapper around `az` (logging, dry-run, network retries) |
+| `vmmig/guest/*.ps1, *.sh` | In-guest checks and preparation (Windows / Linux) |
+| `vmmig-runs/` (created at run time) | Per-VM work folder: exports, snapshots list, logs, rollback plan |
+
+### Inputs the tool asks for
 
 The tool **asks** for anything it needs:
 - the tenant ID;
@@ -87,7 +144,17 @@ The tool **asks** for anything it needs:
 - the snapshot options;
 - a confirmation for each VM.
 
-## Usage: command line
+## How to use: recommended workflow per wave
+
+1. Generate or update the spreadsheet (`inventory` command, or the Capgemini sheet).
+2. Start the VMs of the wave, open the web interface, switch to **Live** (dry-run on).
+3. Select the VMs and the target column, **Assess**, review every verdict, apply the suggested alternatives or fix the `ACTION_REQUIRED` items, assess again.
+4. Run a **dry-run** migration and review the commands in `migration.log`.
+5. In the change window: switch dry-run off, **Migrate** the GO VMs (mind the regional vCPU quota when sizes go up), let the application owners validate.
+6. If an application does not work: **Rollback** (A or B) from the same row.
+7. Keep the work folder `vmmig-runs/` (logs, exports, rollback plans) until the wave is closed, then delete the snapshots.
+
+## How to use: command line
 
 ```powershell
 cd batch-migration
@@ -177,6 +244,7 @@ The Discover tenant tab shows the counts: VMs to modernize, price impacted, end 
 **Filters** (chips under the VMs toolbar, with counts) show or hide VMs by **impact** (€ regional increase, € legacy v1/v2, end of life known, not impacted), **region**, **power state** and **assessment** status. Click a chip to hide / show that category, double-click to show only it, **show all** to reset. A VM is shown when, in every group, at least one of its values is visible. For example, a legacy VM with an end of life stays visible while either chip is on. The choice is kept in the browser; **Select all** only selects the visible VMs.
 
 ## Usage: web interface
+## How to use: web interface
 
 ```powershell
 python webapp.py --port 5000 --workdir vmmig-runs
@@ -215,9 +283,14 @@ Live end-to-end validation was run on 2 December 2026 through the **web interfac
 | **Rollback A** (D2ds_v5 → F4s_v2) | ✅ |
 | **Rollback B** from Gen2/TL/NVMe v6 back to the original Gen1 size (A2_v2, F2s_v2, DS2_v2), and **rollback B with `restore_data`** (B4ms) | ✅ Gen1 (V1) MBR disk, Standard security, boots, data disk attached, deleteOption restored |
 | Web server restart: previous runs re-attached from the work folder, rollback still available | ✅ |
+| Network loss during a run (DNS failure on `management.azure.com`) → run stopped before any change, VM untouched; retries added (unit-tested) | ✅ |
+| Second full live assessment of the 20 VMs by the Microsoft CSA (3–4 Dec): verdicts checked against `az vm list-skus` and quotas; anomalies found and fixed (`abfd46a`), affected VMs re-assessed live (already migrated → `OUT_OF_SCOPE`, temp disk D: still detected on unmigrated VMs) | ✅ |
+| Old *System Reserved* partition holding D: after MBR2GPT: letter removed live on the 2 affected VMs (same code as the new guest preparation step) | ✅ |
 | `report.csv` | ✅ |
 | PDF report generated from the live assessment results (`python -m vmmig.pdf_report vmmig-runs/`) | ✅ |
 | `linux_assess.sh` / `linux_post.sh` executed on Ubuntu (WSL), `bash -n` on all shell scripts, PowerShell parser on all `.ps1` | ✅ |
+
+Why the lab covers only Gen1 Windows: the Capgemini scope is mostly Windows Server on Gen1 v1/v2 sizes, which is the hardest path (MBR2GPT, Trusted Launch, NVMe, resource-disk rebuild). Linux, zones, availability sets, Backup, ADE and locks depend on the customer environment (images, policies, vaults, encryption keys) and must be tested on real ST non-production VMs; the rules for them are covered by unit tests only.
 
 Not validated live: **Linux** migrations (`linux_prep.sh`, in-place NVMe resize), Windows Server 2012 R2, VMs in availability sets / zones / with Azure Backup, Azure Disk Encryption or locks, and the CLI `--execute` path (it shares the same code as the web interface).
 
