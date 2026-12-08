@@ -221,6 +221,8 @@ def normalize(assessments, rows=None, runs=None):
             a.setdefault("current_size", r.get("size"))
             a.setdefault("resource_group", r.get("resource_group"))
             a.setdefault("subscription_id", r.get("subscription"))
+            if r.get("resource_id"):
+                a.setdefault("resource_id", r["resource_id"])
             if not a.get("power_state") and r.get("power"):
                 a["power_state"] = r["power"]
             if not a.get("status"):
@@ -525,7 +527,26 @@ def _price_text(e):
     return lab
 
 
-def _discovery_section(disc, width):
+def _assessed_ids(entries):
+    """Identities (resource id, or resource group + name) of the VMs that have an assessment."""
+    ids = set()
+    for e in entries or []:
+        if e.get("status", NOT_ASSESSED) == NOT_ASSESSED:
+            continue
+        if e.get("resource_id"):
+            ids.add(str(e["resource_id"]).lower())
+        ids.add((str(e.get("resource_group") or "").lower(), str(e.get("vm") or "").lower()))
+    return ids
+
+
+def _is_assessed(r, ids):
+    return str(r.get("id") or "").lower() in ids or \
+        (str(r.get("resource_group") or "").lower(), str(r.get("name") or "").lower()) in ids
+
+
+def _discovery_section(disc, width, assessed=None):
+    """assessed: identities from _assessed_ids(); the disk effort is only reported for those VMs."""
+    assessed = assessed or set()
     rows = disc.get("rows") or []
     s = disc.get("summary") or {}
     story = [Paragraph("Tenant discovery - Feb 2027 price impact", H1),
@@ -544,15 +565,21 @@ def _discovery_section(disc, width):
             imp[_impact_label(r)] += 1
         else:
             imp["Not impacted"] += 1
+    imp_rows = [r for r in rows if r.get("modernize", r.get("impacted"))]
+    eff = Counter(r.get("disk_effort") for r in imp_rows if r.get("disk_effort") and _is_assessed(r, assessed))
+    if eff:
+        second = pie_chart([(k, eff[k]) for k in EFFORT_COLOR if eff.get(k)], EFFORT_COLOR, w=cw, h=150,
+                           title="Disk migration effort (assessed VMs to modernize)")
+    else:
+        second = pie_chart(sorted(Counter(r.get("power") or "unknown" for r in imp_rows).items(), key=lambda x: -x[1]),
+                           {}, w=cw, h=150, title="Power state (VMs to modernize)")
     story.append(_grid([
         pie_chart(_counter_sorted(imp), PRICE_COLOR, w=cw, h=150, title="Price impact"),
-        pie_chart([(k, v) for k, v in (s.get("disk_effort") or {}).items()], EFFORT_COLOR, w=cw, h=150,
-                  title="Disk migration effort (VMs to modernize)"),
+        second,
         hbar_chart(sorted((s.get("by_region") or {}).items(), key=lambda x: -x[1]), w=cw, title="To modernize by region"),
         hbar_chart(sorted((s.get("by_series") or {}).items(), key=lambda x: -x[1])[:10], w=cw,
                    color=colors.HexColor("#8661c5"), title="To modernize by series"),
     ], width))
-    imp_rows = [r for r in rows if r.get("modernize", r.get("impacted"))]
     if imp_rows:
         hdr = ["VM (state)", "Subscription / RG", "Region", "Size", "Impact / EOL", "Proposed targets", "Disks", "Effort"]
         data = [[_p(h, CELL_W) for h in hdr]]
@@ -566,10 +593,12 @@ def _discovery_section(disc, width):
                             + (f" - EOL {r['eol']['date']}" if r.get("eol") else "")),
                          _p(tg), _p(dk), _p(r.get("disk_effort"), ParagraphStyle(
                              "eff", parent=CELL, fontName="Helvetica-Bold",
-                             textColor=EFFORT_COLOR.get(r.get("disk_effort"), DARK)))])
+                             textColor=EFFORT_COLOR.get(r.get("disk_effort"), DARK))) if _is_assessed(r, assessed)
+                         else _p("not assessed", ParagraphStyle("na", parent=CELL, textColor=colors.HexColor("#888888")))])
         t = Table(data, colWidths=[width * f for f in (0.12, 0.17, 0.09, 0.1, 0.14, 0.16, 0.15, 0.07)], repeatRows=1)
         t.setStyle(TableStyle(_table_style()))
-        story += [Spacer(1, 8), Paragraph("VMs to modernize (price impact or end of life)", H2), t]
+        story += [Spacer(1, 8), Paragraph("VMs to modernize (price impact or end of life)", H2), t,
+                  Paragraph("The disk migration effort is only reported for the VMs that have been assessed.", SMALL)]
     return story
 
 
@@ -623,7 +652,7 @@ def build_pdf(assessments, out=None, rows=None, runs=None, discovery=None, meta=
         for e in sorted(assessed, key=lambda x: (order.get(x["status"], 99), str(x.get("vm")))):
             story += _vm_detail(e, width)
     if discovery and (discovery.get("rows") or discovery.get("summary")):
-        story += [PageBreak()] + _discovery_section(discovery, width)
+        story += [PageBreak()] + _discovery_section(discovery, width, _assessed_ids(entries))
     doc.build(story)
     data = buf.getvalue()
     if out:

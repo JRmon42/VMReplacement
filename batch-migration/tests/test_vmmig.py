@@ -459,6 +459,21 @@ class TestPdfReport(unittest.TestCase):
             self.assertEqual((s["total"], s["assessed"], s["status"]["NOT_ASSESSED"]), (6, 5, 1))
             self.assertEqual(sum(s["status"].values()), 6)
 
+    def test_disk_effort_only_for_assessed_vms(self):
+        try:
+            from vmmig import pdf_report
+        except ImportError:
+            self.skipTest("reportlab not installed")
+        base = {"resourceGroup": "rg", "subscriptionId": SUB, "osType": "Linux", "osDisk": {}, "location": "swedencentral",
+                "size": "Standard_D2s_v3", "power": "PowerState/deallocated"}
+        rows = discover.build_report([{**base, "id": VM_ID.replace("vm1", "a"), "name": "vm-a"},
+                                      {**base, "id": VM_ID.replace("vm1", "b"), "name": "vm-b"}], [], [])
+        self.assertTrue(all(r["modernize"] and r["disk_effort"] for r in rows))
+        a = rules.decide(facts(os_type="Linux"), "Standard_D2ds_v7")
+        ids = pdf_report._assessed_ids(pdf_report.normalize([{**a, "vm": "vm-a", "resource_group": "RG"}]))
+        self.assertEqual([pdf_report._is_assessed(r, ids) for r in rows], [True, False])
+        self.assertFalse(pdf_report._assessed_ids(pdf_report.normalize([{"vm": "vm-a", "resource_group": "rg"}])))
+
 
 class TestVersion(unittest.TestCase):
     def test_parse(self):

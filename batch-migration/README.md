@@ -127,7 +127,7 @@ python vmmig_cli.py discover --all-subscriptions --only-impacted --out impacted.
 - charts: verdict pie, migration paths, current vs target capacity (vCPU / memory), series moves, price impact, top findings;
 - VM overview table with coloured verdicts, key findings and suggested alternative (plus the migration status when a run exists);
 - one detail card per VM: current / target spec, OS, generation, security type, controller, blockers / actions / missing / warnings / info, migration plan;
-- when a tenant discovery was run: price-impact and disk-effort pies, VMs to modernize (price impact or end of life) by region and series, and a table of those VMs with power state, end-of-life date, proposed targets, disks and effort;
+- when a tenant discovery was run: price-impact and disk-effort pies, VMs to modernize (price impact or end of life) by region and series, and a table of those VMs with power state, end-of-life date, proposed targets, disks and effort. The disk effort is only reported for VMs that **have been assessed** ("not assessed" otherwise; with no assessed VM the effort pie becomes a power-state pie);
 - the power state of each VM (overview and detail card).
 
 Web: after assessing, use **Export the assessment report (PDF, with charts)** under the VM table (`GET /api/report.pdf`).
@@ -173,6 +173,8 @@ It only needs `az login` (Reader on the subscriptions) and works in offline and 
 | Blocker | Write Accelerator (M-series only) |
 
 The Discover tenant tab shows the counts: VMs to modernize, price impacted, end of life announced (and how many without price impact), power states, and per-region, per-series and per-effort counts; it has no VM table of its own. When the scan finishes, the VMs are listed directly in the **VMs** tab (the page switches to it automatically) (only the VMs to modernize, or all of them if **only VMs to modernize (price impact or end of life)** is unchecked), with the proposed targets as candidates for the usual assess → migrate flow. Each row shows a **power state** badge (Running, Deallocated, Stopped = still allocated and billed, Starting / Stopping / Deallocating, or "state unknown" for spreadsheet VMs until they are assessed in live mode; the assessment refreshes it), the series, OS / generation / controller, NIC / disk counts with the maximum disk effort, and the proposed targets. Click ▸ on the VM name (or **Expand all**) for the NIC, disk and target details. **Reload scan results into the VM table** brings them back after loading a spreadsheet. **Download discovery (CSV)** exports one row per VM.
+
+**Filters** (chips under the VMs toolbar, with counts) show or hide VMs by **impact** (€ regional increase, € legacy v1/v2, end of life known, not impacted), **region**, **power state** and **assessment** status. Click a chip to hide / show that category, double-click to show only it, **show all** to reset. A VM is shown when, in every group, at least one of its values is visible. For example, a legacy VM with an end of life stays visible while either chip is on. The choice is kept in the browser; **Select all** only selects the visible VMs.
 
 ## Usage: web interface
 
