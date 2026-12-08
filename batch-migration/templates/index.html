@@ -71,7 +71,7 @@
   .empty { text-align: center; color: var(--muted); padding: 32px; }
   .badge { display: inline-block; padding: 2px 8px; border-radius: 10px; font-weight: 600; font-size: 11px; color: #fff; }
   .GO { background: #238636; } .ACTION_REQUIRED { background: #b7791f; } .NOT_FEASIBLE { background: #c93c3c; }
-  .INCOMPLETE { background: #7a4bc4; } .OUT_OF_SCOPE { background: #56627a; } .running { background: var(--accent); }
+  .DONE { background: #1f9d55; } .INCOMPLETE { background: #7a4bc4; } .OUT_OF_SCOPE { background: #56627a; } .running { background: var(--accent); }
   .why { color: var(--err); } .act { color: var(--warn); } .miss { color: #c39bff; } .warnl { color: #c6d0e0; } .info { color: var(--muted); }
   .muted { color: var(--muted); } .small { font-size: 11.5px; } .ok { color: var(--ok); }
   .err { color: var(--err); font-weight: 600; }
@@ -106,10 +106,21 @@
   .kv > span { background: var(--panel2); border: 1px solid var(--border); border-radius: 8px; padding: 6px 10px; margin: 0; }
   #pdfBox { margin-top: 14px; padding: 12px 16px; background: #0f2440; border: 1px solid #1f4d86; border-left: 4px solid var(--accent); border-radius: 10px; }
   .foot { color: var(--muted); font-size: 12px; margin-top: 12px; line-height: 1.6; }
+  .curcell { cursor: pointer; border-radius: 6px; margin: -3px; padding: 3px; }
+  .curcell:hover { background: #1b2a48; outline: 1px solid #2f4470; }
+  #vmPop { position: fixed; inset: 0; background: rgba(3,7,15,.75); display: none; align-items: flex-start; justify-content: center; z-index: 30; overflow: auto; padding: 40px 16px; }
+  #vmPop.open { display: flex; }
+  #vmPop .box { background: var(--panel); border: 1px solid var(--border); border-radius: 14px; width: min(1100px, 100%); padding: 18px 22px; box-shadow: 0 12px 40px rgba(0,0,0,.5); }
+  #vmPop .ph { display: flex; align-items: center; gap: 12px; margin-bottom: 10px; }
+  #vmPop .ph h3 { margin: 0; flex: 1; }
+  #vmPop h4 { margin: 14px 0 6px; color: #c9d5e8; }
+  #vmPop .grid { display: grid; grid-template-columns: max-content 1fr; gap: 4px 14px; font-size: 12.5px; }
+  #vmPop .grid > :nth-child(odd) { color: var(--muted); }
   .logo { width: 40px; height: 40px; flex: none; }
 </style>
 </head>
 <body>
+<div id="vmPop" role="dialog" aria-modal="true"><div class="box" id="vmPopBox"></div></div>
 <div id="overlay">
   <div class="box">
     {{ banner|safe }}
@@ -322,7 +333,7 @@ function facets(r) {
   if (!imp.length) imp.push(pi ? "none" : "unknown");
   const pw = String((a && a.power_state) || r.power || (dr && dr.power) || "unknown").toLowerCase().replace("powerstate/", "");
   return {impact: imp, region: [String((dr && dr.location) || r.location || "unknown").toLowerCase()], power: [pw],
-          status: [a && a.status ? a.status : "not assessed"]};
+          status: [r.run && r.run.status === "done" ? "DONE" : a && a.status ? a.status : "not assessed"]};
 }
 function passFilters(r) { const f = facets(r); return FGROUPS.every(([g]) => f[g].some(v => !HIDE[g].has(v))); }
 function filterLabel(g, v) {
@@ -454,6 +465,7 @@ function render() {
     opts.push(`<option value="__custom">other size...</option>`);
     const fresh = a && a.target === t;
     const status = r.busy ? `<span class="badge running">RUNNING</span>` :
+      run && run.status === "done" ? `<span class="badge DONE" title="migration completed">DONE</span><div class="small muted">migrated to ${esc((run.target || "").replace("Standard_", ""))}</div>` :
       (a ? `<span class="badge ${a.status}">${a.status}</span>${fresh ? "" : ' <span class="small muted">(for ' + esc((a.target||"").replace("Standard_","")) + ")</span>"}${a.provisional ? ' <span class="small muted">provisional</span>' : ""}` : "");
     const pi = (a && a.price_impact) || r.price_impact, eolCur = (a && a.end_of_life) ? a.end_of_life.current : r.eol;
     const price = pi ? `${priceBadges(pi)}<div class="small muted">${esc(pi.summary)}</div>` : '<span class="muted">-</span>';
@@ -466,13 +478,13 @@ function render() {
         <div class="small">${powerBadge((a && a.power_state) || r.power || (dr && dr.power))}${dr && dr.zone ? ' <span class="muted">zone ' + esc(dr.zone) + "</span>" : ""}${dr && dr.avset ? ' <span class="muted">avset ' + esc(dr.avset) + "</span>" : ""}</div>${r.note ? `<div class="small act">${esc(r.note)}</div>` : ""}</td>
       <td>${esc(dr ? dr.subscription : r.subscription)}<div class="small muted">${esc(r.resource_group)}</div></td>
       <td>${esc((dr && dr.location) || r.location || "-")}</td>
-      <td>${esc(r.size)}<div class="small muted">${esc(r.size_desc)}</div>${(() => { const live = ((a && a.current_size) || "").replace("Standard_", "");
+      <td><div class="curcell" data-vmpop="${esc(r.key)}" title="click for the VM details">${esc(r.size)}<div class="small muted">${esc(r.size_desc)}</div>${(() => { const live = ((a && a.current_size) || "").replace("Standard_", "");
           return live && live.toLowerCase() !== String(r.size || "").replace("Standard_", "").toLowerCase()
-            ? `<div class="small act">Azure now: <b>${esc(live)}</b></div>` : ""; })()}${dr ? discCurrent(dr) : ""}</td>
+            ? `<div class="small act">Azure now: <b>${esc(live)}</b></div>` : ""; })()}${dr ? discCurrent(dr) : ""}</div></td>
       <td style="max-width:260px">${price}${eol ? `<div style="margin-top:3px">${eol}</div>` : ""}</td>
-      <td class="small">CPU ${r.cpu_peak ?? "-"}%<br>Mem ${r.mem_peak ?? "-"}%</td>
+      <td class="small" style="max-width:170px">${peaks(r)}</td>
       <td><select data-tgt="${r.key}">${opts.join("")}</select></td>
-      <td>${status}${run ? `<div class="small">migration: <b>${esc(run.status)}</b></div>` : ""}</td>
+      <td>${status}${run && run.status !== "done" ? `<div class="small">migration: <b>${esc(run.status)}</b></div>` : ""}</td>
       <td><button data-assess="${r.key}" ${t && !r.busy ? "" : "disabled"} title="${t ? "" : "select a target size first"}">Assess</button>
           <button data-migrate="${r.key}" ${canMig ? "" : "disabled"} title="enabled after a GO assessment for this target (live mode)">Migrate</button>
           <button data-rollback="${r.key}" ${canRb ? "" : "disabled"}>Rollback</button></td></tr>`;
@@ -507,6 +519,7 @@ $("rows").addEventListener("change", e => {
   }
 });
 $("rows").addEventListener("click", e => {
+  const p = e.target.closest("[data-vmpop]"); if (p) { vmPop(p.dataset.vmpop); return; }
   const b = e.target.closest("button"); if (!b) return;
   if (b.dataset.assess) assess([b.dataset.assess]);
   if (b.dataset.migrate) migrate([b.dataset.migrate]);
@@ -514,6 +527,50 @@ $("rows").addEventListener("click", e => {
   if (b.dataset.usealt) { chosen[b.dataset.usealt] = b.dataset.size; render(); assess([b.dataset.usealt]); }
 });
 
+
+const blank = v => v == null || v === "";
+function peaks(r) {
+  const L = r.assessment && r.assessment.load;
+  if (L && (L.cpu_peak != null || L.mem_peak != null)) {
+    const tip = `Azure Monitor, last ${L.days} days, ${L.hours} hour(s) with data. Peak = highest hourly average.` +
+      (L.cpu_max != null ? ` CPU max ${L.cpu_max}% / avg ${L.cpu_avg}%.` : "") + (L.mem_max != null ? ` Memory used max ${L.mem_max}% / avg ${L.mem_avg}%.` : "");
+    return `<div title="${esc(tip)}">CPU <b>${L.cpu_peak ?? "-"}%</b><br>Mem <b>${L.mem_peak ?? "-"}%</b></div>` +
+      `<div class="muted">${L.days}-d peak (hourly avg), Azure Monitor</div>` +
+      (L.mem_peak == null && L.mem_reason ? `<div class="act">Mem: ${esc(L.mem_reason)}</div>` : "");
+  }
+  if (!blank(r.cpu_peak) || !blank(r.mem_peak))
+    return `CPU ${blank(r.cpu_peak) ? "-" : esc(r.cpu_peak)}%<br>Mem ${blank(r.mem_peak) ? "-" : esc(r.mem_peak)}%<div class="muted">spreadsheet</div>` +
+      (L && L.reason ? `<div class="act" title="${esc(L.reason)}">Azure Monitor: ${esc(L.reason)}</div>` : "");
+  if (L && L.reason) return `<span class="act">${esc(L.reason)}</span>`;
+  return `<span class="muted">not assessed yet - the live assessment reads the last 30 days from Azure Monitor</span>`;
+}
+function vmPop(key) {
+  const r = STATE.rows.find(x => x.key === key); if (!r) return;
+  const a = r.assessment, run = r.run, dr = discRow(r);
+  const pi = (a && a.price_impact) || r.price_impact, eolCur = (a && a.end_of_life) ? a.end_of_life.current : r.eol;
+  const kv = (k, v) => blank(v) ? "" : `<div>${k}</div><div>${v}</div>`;
+  let h = `<div class="ph"><h3>${esc(r.name)}</h3>${powerBadge((a && a.power_state) || r.power || (dr && dr.power))}<button id="vmPopX" title="close (Esc)">&times; Close</button></div>
+    <div class="grid">${kv("Subscription", esc(dr ? dr.subscription : r.subscription))}${kv("Resource group", esc(r.resource_group))}
+    ${kv("Region", esc((dr && dr.location) || r.location))}${kv("Size", esc(r.size) + (r.size_desc ? ` <span class="muted">${esc(r.size_desc)}</span>` : "") +
+      (a && a.current_size && a.current_size.replace("Standard_", "").toLowerCase() !== String(r.size || "").replace("Standard_", "").toLowerCase() ? ` <span class="act">Azure now: ${esc(a.current_size.replace("Standard_", ""))}</span>` : ""))}
+    ${dr ? kv("Series / OS", `${esc(dr.series || "")} - ${esc(dr.os_type || "")} ${esc(dr.os || "")}`) + kv("Gen / controller / security", `${esc(dr.hyperv_gen)} / ${esc(dr.controller)} / ${esc(dr.security_type)}`) : ""}
+    ${kv("Zone", esc(dr && dr.zone))}${kv("Availability set", esc(dr && dr.avset))}${kv("Application", esc(r.app))}${kv("Temp disk", esc(r.temp_disk))}
+    ${kv("Load (peaks)", peaks(r))}${kv("Note", esc(r.note))}${kv("Resource id", `<span class="small">${esc(r.resource_id)}</span>`)}</div>
+    <h4>Price impact / end of life</h4>${pi ? priceBadges(pi) + `<div class="small">${esc(pi.summary)}</div>` : '<span class="muted">-</span>'}
+    ${eolCur && eolCur.date ? `<div style="margin-top:4px">${eolBadge(eolCur)} <span class="small">${esc(eolCur.summary || "")}</span></div>` : ""}`;
+  h += `<h4>Assessment</h4>` + (a ? `<div><span class="badge ${esc(a.status)}">${esc(a.status)}</span> for <b>${esc((a.target || "").replace("Standard_", ""))}</b>${a.path ? ` <span class="small muted">path ${esc(a.path)}</span>` : ""}${a.provisional ? ' <span class="small muted">provisional</span>' : ""}</div>
+      <div class="small" style="margin-top:4px">${items(a)}</div>${a.alternative ? `<div class="small"><b>Suggested alternative:</b> ${esc(a.alternative.replace("Standard_", ""))} - ${esc(a.alternative_reason)}</div>` : ""}
+      ${a.plan && a.plan.length ? `<div class="small muted">Plan: ${a.plan.map(p => esc(p.id)).join(" &rarr; ")}</div>` : ""}` : '<span class="muted">not assessed yet</span>');
+  if (run) h += `<h4>Migration</h4><div>${run.status === "done" ? '<span class="badge DONE">DONE</span>' : "<b>" + esc(run.status) + "</b>"} to ${esc((run.target || "").replace("Standard_", ""))}
+      ${run.error ? '<span class="why">' + esc(run.error) + "</span>" : ""}</div><div class="small muted">${esc(run.rollback_hint || "")} Folder: ${esc(run.dir || "")}</div>`;
+  h += `<h4>NICs, disks and proposed targets</h4>` + (dr ? discDetail(dr) : `<span class="muted">Discover the tenant (Discover tenant tab) to list the NICs and the disks.</span>`);
+  if (r.candidates && r.candidates.length) h += `<h4>Spreadsheet candidates</h4><ul class="small">${r.candidates.map(c => `<li>${esc(c.short)} (${esc(c.labels.join(", "))}) - ${esc(c.desc)}</li>`).join("")}</ul>`;
+  $("vmPopBox").innerHTML = h; $("vmPop").classList.add("open");
+  $("vmPopX").onclick = vmPopClose;
+}
+function vmPopClose() { $("vmPop").classList.remove("open"); }
+$("vmPop").addEventListener("click", e => { if (e.target.id === "vmPop") vmPopClose(); });
+document.addEventListener("keydown", e => { if (e.key === "Escape" && $("vmPop").classList.contains("open")) vmPopClose(); });
 
 // ------------------------------------------------------------------ tabs / header
 function showTab(t) {
@@ -614,9 +671,8 @@ function discRow(r) {
   return DISC && r.resource_id ? DISC.byId[r.resource_id.toLowerCase()] : null;
 }
 function discCurrent(r) {
-  const tg = r.targets.map(c => `<span class="tgt${c.available === false ? " na" : ""}" title="${esc(c.label + (c.desc ? " - " + c.desc : "") + (c.restriction ? " - " + c.restriction : ""))}">${esc(c.short)}</span>`).join("");
   return `<div class="small muted">${esc(r.series || "")} - ${esc(r.os_type || "")} ${esc(r.os)} - ${esc(r.hyperv_gen)} / ${esc(r.controller)}${r.security_type !== "Standard" ? " / " + esc(r.security_type) : ""}</div>
-    <div class="small">${r.nics.length} NIC(s), ${r.disks.length} disk(s) ${effBadge(r.disk_effort)}</div>${tg ? `<div class="small">proposed: ${tg}</div>` : r.targets_note ? `<div class="small act" title="${esc(r.targets_note)}">no automatic proposal - see details</div>` : ""}`;
+    <div class="small">${r.nics.length} NIC(s), ${r.disks.length} disk(s) ${effBadge(r.disk_effort)}</div>`;
 }
 function discDetail(r) {
   const nics = r.nics.map(n => `<li><b>${esc(n.name)}</b>${n.accel ? " - Accelerated Networking" : n.accel === false ? " - no AccelNet" : ""}${n.nsg ? " - NSG " + esc(n.nsg) : ""}<br>` +

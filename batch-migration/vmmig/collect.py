@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import os
 import re
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from . import sizes
@@ -69,8 +70,70 @@ def _power(iv):
     return "unknown"
 
 
+LOAD_DAYS = 30
+
+
+def _series_points(res, field):
+    out = []
+    for m in (res or {}).get("value") or []:
+        for ts in m.get("timeseries") or []:
+            out += [p[field] for p in ts.get("data") or [] if p.get(field) is not None]
+    return out
+
+
+def _metric_error(e: AzError) -> str:
+    msg = (e.stderr or "").strip()
+    if re.search(r"AuthorizationFailed|does not have authorization|Forbidden", msg, re.I):
+        return "no permission to read Azure Monitor metrics (needs Monitoring Reader or Reader on the VM)"
+    if re.search(r"Failed to find metric|metric.*not (supported|found)|BadRequest", msg, re.I):
+        return "metric not available for this VM"
+    return "Azure Monitor query failed: " + (msg.splitlines()[-1][:200] if msg else f"rc={e.code}")
+
+
+def load_metrics(az: Az, sub: str, vm_id: str, mem_gb: float | None, days: int = LOAD_DAYS) -> dict:
+    """CPU / memory load of the last `days` days from Azure Monitor platform metrics (hourly grain).
+
+    *_peak = highest hourly average (sustained load, used for sizing), *_max = highest 1-minute value,
+    *_avg = mean over the period.  `reason` / `mem_reason` explain why a value is missing."""
+    end = datetime.now(timezone.utc).replace(microsecond=0)
+    start = end - timedelta(days=days)
+    common = ["--resource", vm_id, "--interval", "PT1H", "--start-time", start.isoformat(), "--end-time", end.isoformat()]
+    out = {"source": "Azure Monitor", "days": days, "cpu_peak": None, "cpu_max": None, "cpu_avg": None,
+           "mem_peak": None, "mem_max": None, "mem_avg": None, "hours": 0, "reason": None, "mem_reason": None}
+    try:
+        cpu = az("monitor", "metrics", "list", "--metric", "Percentage CPU", "--aggregation", "Average", "Maximum", *common,
+                 subscription=sub, quiet_errors=True, describe="CPU load (Azure Monitor)")
+    except AzError as e:
+        out["reason"] = _metric_error(e)
+        return out
+    avg = _series_points(cpu, "average")
+    if not avg:
+        out["reason"] = f"no CPU data in the last {days} days (VM deallocated during the whole period?)"
+        return out
+    mx = _series_points(cpu, "maximum") or avg
+    out.update(hours=len(avg), cpu_peak=round(max(avg)), cpu_max=round(max(mx)), cpu_avg=round(sum(avg) / len(avg)))
+    if not mem_gb:
+        out["mem_reason"] = "VM memory size unknown: cannot turn the available memory into a %"
+        return out
+    try:
+        mem = az("monitor", "metrics", "list", "--metric", "Available Memory Bytes", "--aggregation", "Average", "Minimum", *common,
+                 subscription=sub, quiet_errors=True, describe="memory load (Azure Monitor)")
+    except AzError as e:
+        out["mem_reason"] = _metric_error(e)
+        return out
+    free = _series_points(mem, "average")
+    if not free:
+        out["mem_reason"] = "no 'Available Memory Bytes' data (metric not emitted for this VM / OS)"
+        return out
+    total = mem_gb * 1024 ** 3
+    used = lambda b: max(0, min(100, round(100 - 100 * b / total)))
+    low = _series_points(mem, "minimum") or free
+    out.update(mem_peak=used(min(free)), mem_max=used(min(low)), mem_avg=used(sum(free) / len(free)))
+    return out
+
+
 def collect(az: Az, sub: str, rg: str, name: str, skus: SkuCache, target: str | None = None,
-            run_guest: bool = True) -> dict:
+            run_guest: bool = True, metrics: bool = True) -> dict:
     f: dict = {"name": name, "resource_group": rg, "subscription_id": sub, "errors": []}
     vm = az("vm", "show", "-g", rg, "-n", name, subscription=sub)
     iv = az.try_("vm", "get-instance-view", "-g", rg, "-n", name, "--query", "instanceView", subscription=sub) or {}
@@ -185,6 +248,10 @@ def collect(az: Az, sub: str, rg: str, name: str, skus: SkuCache, target: str | 
     f["sku_live"] = bool(reg)
     f["region_specs"] = reg
     f["current_spec"] = reg.get(f["size"]) or sizes.get(f["size"])
+    if metrics:
+        cs = f["current_spec"]
+        mem = cs.get("mem_gb") if isinstance(cs, dict) else getattr(cs, "mem_gb", None)
+        f["load"] = load_metrics(az, sub, vm["id"], mem)
     if target:
         fam = skus.family.get(sizes.norm(target))
         if fam:
@@ -243,6 +310,7 @@ def facts_offline(row) -> dict:
         "location": r.get("location"), "size": size, "os_type": win, "hyperv_gen": "V1", "security_type": "Standard",
         "controller": "SCSI", "current_spec": spec, "nics": [], "data_disks": [], "os_disk": {"managed": True},
         "guest": None, "offline": True, "temp_hint": temp,
+        "load": {"reason": "offline preview: the live assessment reads the CPU / memory load from Azure Monitor"},
         "errors": ["offline preview: Azure and in-guest checks not run (OS type guessed from the VM name, Gen1 assumed)"],
     }
 

@@ -61,7 +61,8 @@ class Context:
                     "alternative": None, "alternative_reason": None, "errors": [str(e)[:600]],
                     "current_size": row.get("size"),
                     "price_impact": discover.price_impact(row.get("size"), target, row.get("location")),
-                    "end_of_life": discover.end_of_life(row.get("size"), target)}
+                    "end_of_life": discover.end_of_life(row.get("size"), target),
+                    "load": {"reason": "assessment failed before the metrics could be read"}}
         a = rules.decide(f, target, row)
         a["errors"] = f.get("errors")
         d = vm_dir(self.workdir, sub, rg, row["name"])

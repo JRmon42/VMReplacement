@@ -223,7 +223,7 @@ class Migrator:
 
         try:
             # precheck: fresh facts + fresh verdict must be GO
-            f = collect(self.az, sub, rg, name, self.skus, target=target, run_guest=True)
+            f = collect(self.az, sub, rg, name, self.skus, target=target, run_guest=True, metrics=False)
             a = rules.decide(f, target, row)
             _save(d / "assessment.json", a)
             if a["status"] != rules.GO:

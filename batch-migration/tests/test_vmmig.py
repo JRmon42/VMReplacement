@@ -459,6 +459,49 @@ class TestDiscover(unittest.TestCase):
         self.assertEqual((sorted(vr), vr["eol"].power, vr["eol"].candidates[0]["size"]), (["eol", "gpu"], "deallocated", "Standard_D2ds_v7"))
 
 
+class TestLoadMetrics(unittest.TestCase):
+    class FakeAz:
+        def __init__(self, cpu=None, mem=None, err=None, mem_err=None):
+            self.cpu, self.mem, self.err, self.mem_err = cpu, mem, err, mem_err
+
+        def __call__(self, *args, **kw):
+            from vmmig.azcli import AzError
+            is_mem = "Available Memory Bytes" in args
+            e = self.mem_err if is_mem else self.err
+            if e:
+                raise AzError(list(args), 1, e)
+            return self.mem if is_mem else self.cpu
+
+    @staticmethod
+    def series(field_vals):
+        return {"value": [{"timeseries": [{"data": [dict(fv) for fv in field_vals]}]}]}
+
+    def test_cpu_and_memory(self):
+        from vmmig.collect import load_metrics
+        cpu = self.series([{"average": 10, "maximum": 60}, {"average": 30, "maximum": 90}, {"average": None}])
+        gib = 1024 ** 3
+        mem = self.series([{"average": 6 * gib, "minimum": 5 * gib}, {"average": 2 * gib, "minimum": 1 * gib}])
+        L = load_metrics(self.FakeAz(cpu, mem), SUB, "/x/vm", 8)
+        self.assertEqual((L["cpu_peak"], L["cpu_max"], L["cpu_avg"], L["hours"]), (30, 90, 20, 2))
+        self.assertEqual((L["mem_peak"], L["mem_max"], L["mem_avg"], L["reason"], L["mem_reason"]), (75, 88, 50, None, None))
+
+    def test_reasons(self):
+        from vmmig.collect import load_metrics
+        L = load_metrics(self.FakeAz(err="ERROR: (AuthorizationFailed) The client does not have authorization"), SUB, "/x", 8)
+        self.assertIn("Monitoring Reader", L["reason"]); self.assertIsNone(L["cpu_peak"])
+        self.assertIn("no CPU data", load_metrics(self.FakeAz(cpu={"value": []}), SUB, "/x", 8)["reason"])
+        L = load_metrics(self.FakeAz(cpu=self.series([{"average": 5}]), mem={"value": []}), SUB, "/x", 8)
+        self.assertEqual((L["cpu_peak"], L["mem_peak"]), (5, None)); self.assertIn("Available Memory Bytes", L["mem_reason"])
+        self.assertIn("memory size unknown", load_metrics(self.FakeAz(cpu=self.series([{"average": 5}])), SUB, "/x", None)["mem_reason"])
+
+    def test_decide_and_offline_carry_load(self):
+        from vmmig.collect import facts_offline
+        f = facts(); f["load"] = {"cpu_peak": 12}
+        self.assertEqual(rules.decide(f, "Standard_D2as_v6")["load"], {"cpu_peak": 12})
+        row = {"name": "x", "size": "Standard_B2ms", "resource_group": "rg", "subscription": SUB}
+        self.assertIn("offline", facts_offline(row)["load"]["reason"])
+
+
 class TestPdfReport(unittest.TestCase):
     def test_build_pdf_all_verdicts_and_discovery(self):
         try:

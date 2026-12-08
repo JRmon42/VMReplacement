@@ -32,6 +32,7 @@ The toolkit was written to support the STMicroelectronics / Capgemini migration 
 | 2026-12-08 | `5b7053d`, `e8bc323`, `312f680` | Dark tabbed dashboard, GitHub commit hash and date in the header, jobs / log console docked at the bottom of every tab |
 | 2026-12-08 | `6db1200` | Targets also proposed for VMs with a known end of life (*VMs to modernize*); VM power state (Running / Deallocated / Stopped…) in the table, summary, CSV, CLI and PDF; tab renamed *Discover spreadsheet* |
 | 2026-12-08 | `8bf6c33` | VM table filters (impact, region, power state, assessment); the PDF shows the disk effort only for assessed VMs |
+| 2026-12-08 | see git log | **DONE** status after a completed migration; compact *Current* column with a VM details popup; **Peaks** read from Azure Monitor (30 days) during the assessment, or the reason why not |
 
 ## What it does
 
@@ -109,7 +110,7 @@ The toolkit is not a service: it runs **on the operator's workstation** (Windows
 
 - Python 3.10+ and Git.
 - Azure CLI 2.60+ (`az login` is started by the tool if needed).
-- Permissions: *Virtual Machine Contributor* and *Disk Snapshot Contributor* (or Contributor) on the VM resource groups, *Reader* on the subscriptions and on the Recovery Services vaults, plus `Microsoft.Compute/virtualMachines/runCommand/action` for the guest checks.
+- Permissions: *Virtual Machine Contributor* and *Disk Snapshot Contributor* (or Contributor) on the VM resource groups, *Reader* on the subscriptions and on the Recovery Services vaults (Reader also covers the Azure Monitor metrics used for the Peaks column), plus `Microsoft.Compute/virtualMachines/runCommand/action` for the guest checks.
 - The VMs must be **running** for the assessment (guest checks) and for the migration.
 
 ### Installation
@@ -247,9 +248,13 @@ It only needs `az login` (Reader on the subscriptions) and works in offline and 
 | High | shared disk (`maxShares` > 1); Linux ADE (not supported with NVMe); unmanaged VHD; ephemeral OS disk |
 | Blocker | Write Accelerator (M-series only) |
 
-The Discover tenant tab shows the counts: VMs to modernize, price impacted, end of life announced (and how many without price impact), power states, and per-region, per-series and per-effort counts; it has no VM table of its own. When the scan finishes, the VMs are listed directly in the **VMs** tab (the page switches to it automatically) (only the VMs to modernize, or all of them if **only VMs to modernize (price impact or end of life)** is unchecked), with the proposed targets as candidates for the usual assess → migrate flow. Each row shows a **power state** badge (Running, Deallocated, Stopped = still allocated and billed, Starting / Stopping / Deallocating, or "state unknown" for spreadsheet VMs until they are assessed in live mode; the assessment refreshes it), the series, OS / generation / controller, NIC / disk counts with the maximum disk effort, and the proposed targets. Click ▸ on the VM name (or **Expand all**) for the NIC, disk and target details. **Reload scan results into the VM table** brings them back after loading a spreadsheet. **Download discovery (CSV)** exports one row per VM.
+The Discover tenant tab shows the counts: VMs to modernize, price impacted, end of life announced (and how many without price impact), power states, and per-region, per-series and per-effort counts; it has no VM table of its own. When the scan finishes, the VMs are listed directly in the **VMs** tab (the page switches to it automatically) (only the VMs to modernize, or all of them if **only VMs to modernize (price impact or end of life)** is unchecked), with the proposed targets as candidates for the usual assess → migrate flow. Each row shows a **power state** badge (Running, Deallocated, Stopped = still allocated and billed, Starting / Stopping / Deallocating, or "state unknown" for spreadsheet VMs until they are assessed in live mode; the assessment refreshes it), the series, OS / generation / controller, and NIC / disk counts with the maximum disk effort. **Click the Current cell** to open a popup with all the VM details (subscription, RG, region, size, zone / availability set, load, resource ID, price impact / end of life, assessment items and plan, migration run, NICs, disks and proposed targets; Esc or a click outside closes it). Click ▸ on the VM name (or **Expand all**) for the NIC, disk and target details. **Reload scan results into the VM table** brings them back after loading a spreadsheet. **Download discovery (CSV)** exports one row per VM.
 
 **Filters** (chips under the VMs toolbar, with counts) show or hide VMs by **impact** (€ regional increase, € legacy v1/v2, end of life known, not impacted), **region**, **power state** and **assessment** status. Click a chip to hide / show that category, double-click to show only it, **show all** to reset. A VM is shown when, in every group, at least one of its values is visible. For example, a legacy VM with an end of life stays visible while either chip is on. The choice is kept in the browser; **Select all** only selects the visible VMs.
+
+**Status** shows the assessment verdict, then **DONE** (green, "migrated to <size>") once the migration of the VM completed; the Assessment filter has a matching *done* chip.
+
+**Peaks** (CPU / memory load): the live assessment reads the last **30 days** of Azure Monitor platform metrics (`Percentage CPU`, `Available Memory Bytes`, hourly grain). The column shows the **highest hourly average** (sustained load, the value to use for sizing); the tooltip adds the 1-minute maximum and the average. When there is no Azure Monitor value, the spreadsheet value is shown (labelled *spreadsheet*), otherwise the **reason**: not assessed yet, offline preview, no permission (needs **Monitoring Reader** or Reader on the VM), no data in 30 days (VM deallocated all along), memory metric not emitted for this VM / OS, or the Azure Monitor error.
 
 ## How to use: web interface
 
@@ -275,7 +280,7 @@ Live end-to-end validation was run on 2 December 2026 through the **web interfac
 
 | Test | Result |
 |---|---|
-| 43 offline unit tests (`python -m unittest discover -s tests`), including discovery (price-impact rules, target sizing, disk effort, Resource Graph join, web endpoints) and the PDF report (generator + `/api/report.pdf`) | ✅ pass |
+| 46 offline unit tests (`python -m unittest discover -s tests`), including discovery (price-impact rules, target sizing, disk effort, Resource Graph join, web endpoints) and the PDF report (generator + `/api/report.pdf`) | ✅ pass |
 | Live **read-only** tenant discovery (3 subscriptions, CLI and web API, with and without the SKU availability check, xlsx / csv / json output) | ✅ |
 | Web guards: red warning, token (403), acknowledgement (409), wrong phrase, wrong tenant / login tenant (400), file-type check, Assess disabled without a target, Migrate refused when not GO / target changed / wrong confirmation / previous run failed | ✅ |
 | Live assessment of the 20 VMs (Azure side + Run Command in the guest), about 8 min with 4 workers | ✅ 9 GO, 11 NOT_FEASIBLE with reason and alternative (AMD v6 sizes not offered in denmarkeast → Intel v6 twin; WS2016 → v5) |
