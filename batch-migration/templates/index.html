@@ -73,8 +73,15 @@
   .why { color: var(--err); } .act { color: var(--warn); } .miss { color: #c39bff; } .warnl { color: #c6d0e0; } .info { color: var(--muted); }
   .muted { color: var(--muted); } .small { font-size: 11.5px; } .ok { color: var(--ok); }
   .err { color: var(--err); font-weight: 600; }
-  #log { max-height: 520px; overflow: auto; background: #070c16; color: #c7d3e6; border: 1px solid var(--border); border-radius: 10px;
-         font-family: Consolas, "Cascadia Mono", monospace; font-size: 11.5px; padding: 12px; white-space: pre-wrap; }
+  #console { position: fixed; left: 0; right: 0; bottom: 0; z-index: 15; height: 230px; display: flex; flex-direction: column;
+             background: #070c16; border-top: 1px solid var(--border); box-shadow: 0 -8px 22px rgba(0,0,0,.4); }
+  #console.min { height: auto !important; }
+  #console.min #log, #console.min #conGrip { display: none; }
+  #conGrip { flex: none; height: 5px; cursor: ns-resize; }
+  #conGrip:hover, #conGrip.drag { background: var(--accent); }
+  #conBar { flex: none; display: flex; align-items: center; gap: 12px; padding: 6px 22px; background: var(--panel); border-bottom: 1px solid var(--border); font-size: 12.5px; }
+  #conBar button { padding: 4px 12px; font-size: 12px; }
+  #log { flex: 1; overflow: auto; color: #c7d3e6; font-family: Consolas, "Cascadia Mono", monospace; font-size: 11.5px; padding: 10px 22px; white-space: pre-wrap; margin: 0; }
   #overlay { position: fixed; inset: 0; background: rgba(3,7,15,.85); display: flex; align-items: center; justify-content: center; z-index: 20; }
   #overlay .box { background: var(--panel); border: 1px solid var(--border); max-width: 820px; padding: 22px; border-radius: 14px; }
   .eol { background: #7b3fe4; }
@@ -118,7 +125,6 @@
     <button data-tab="discover">Discover<br>tenant</button>
     <button data-tab="sheet">Spreadsheet</button>
     <button data-tab="vms">VMs <span class="cnt" id="vmCnt">0</span></button>
-    <button data-tab="log">Jobs /<br>log</button>
   </nav>
   <div class="topright">
     <div id="hdrStatus"></div>
@@ -208,15 +214,18 @@
     <span class="small muted">- verdicts, migration paths, capacity, findings, per-VM details and the tenant discovery (if run)</span>
   </div>
 </section>
-
-<section data-tab="log">
-  <h2>Jobs / log</h2>
-  <p class="lead">Full logs are in the work folder.</p>
-  <div id="log"></div>
-</section>
-
 {{ banner|safe }}
 </main>
+
+<aside id="console">
+  <div id="conGrip" title="drag to resize the console"></div>
+  <div id="conBar">
+    <b>&gt;_ Console</b><span class="muted">Jobs / log, newest first. Full logs are in the work folder.</span>
+    <span id="conSum" class="small"></span>
+    <button id="conToggle" style="margin-left:auto" title="hide / show the console">&#9662; Hide</button>
+  </div>
+  <div id="log">No job yet.</div>
+</aside>
 
 <script>
 const TOKEN = "{{ token }}";
@@ -432,8 +441,39 @@ $("tabs").onclick = e => { const b = e.target.closest("button[data-tab]"); if (b
 document.addEventListener("click", e => { const a = e.target.closest("[data-goto]"); if (a) { e.preventDefault(); showTab(a.dataset.goto); } });
 const TABS = [...document.querySelectorAll("#tabs button")].map(b => b.dataset.tab);
 showTab([location.hash.slice(1), (() => { try { return localStorage.getItem("vmmigTab"); } catch (e) { return null; } })()].find(t => TABS.includes(t)) || "settings");
-window.addEventListener("hashchange", () => TABS.includes(location.hash.slice(1)) && showTab(location.hash.slice(1)));
+window.addEventListener("hashchange", () => TABS.includes(location.hash.slice(1)) ? showTab(location.hash.slice(1)) : location.hash === "#log" && conSet(false));
 $("hdrReload").onclick = () => { refresh(); pollDiscovery(); };
+
+// ------------------------------------------------------------------ console (docked at the bottom, visible from every tab)
+const CON = $("console");
+function conSave() { try { localStorage.setItem("vmmigConsole", JSON.stringify({min: CON.classList.contains("min"), h: CON.style.height})); } catch (e) {} }
+function conLayout() {
+  document.body.style.paddingBottom = (CON.offsetHeight + 12) + "px";
+  $("conToggle").innerHTML = CON.classList.contains("min") ? "&#9652; Show" : "&#9662; Hide";
+}
+function conSet(min, h) {
+  CON.classList.toggle("min", min);
+  if (h) CON.style.height = h;
+  conLayout(); conSave();
+}
+(() => { let c = {}; try { c = JSON.parse(localStorage.getItem("vmmigConsole") || "{}"); } catch (e) {}
+         conSet(location.hash === "#log" ? false : !!c.min, c.h); })();
+$("conToggle").onclick = () => conSet(!CON.classList.contains("min"));
+$("conGrip").onmousedown = e => {
+  e.preventDefault(); $("conGrip").classList.add("drag");
+  const move = ev => { CON.style.height = Math.round(Math.min(Math.max(window.innerHeight - ev.clientY, 90), window.innerHeight * 0.8)) + "px"; conLayout(); };
+  const up = () => { $("conGrip").classList.remove("drag"); document.removeEventListener("mousemove", move); document.removeEventListener("mouseup", up); conSave(); };
+  document.addEventListener("mousemove", move); document.addEventListener("mouseup", up);
+};
+window.addEventListener("resize", conLayout);
+function renderConsole(jobs) {
+  $("log").textContent = jobs.length ? jobs.map(x => `[${x.started}] ${x.kind} ${x.vm || ""}: ${x.status}` +
+     (x.result ? " " + JSON.stringify(x.result) : "") + (x.log.length ? "\n    " + x.log.slice(-8).join("\n    ") : "")).join("\n") : "No job yet.";
+  const n = st => jobs.filter(x => x.status === st).length;
+  $("conSum").innerHTML = jobs.length ? [n("running") && `<span class="badge running">${n("running")} running</span>`,
+    n("done") && `<span class="ok">${n("done")} done</span>`, n("error") && `<span class="err">${n("error")} error</span>`]
+    .filter(Boolean).join(" &middot; ") : "";
+}
 function headerStatus(s) {
   const st = s.settings || {};
   $("hdrStatus").innerHTML = `Mode: <b>${st.mode === "live" ? "Live (Azure CLI)" : "Offline preview"}</b>${st.dry_run ? " &middot; DRY-RUN" : ' &middot; <span class="err">LIVE CHANGES</span>'}<br>` +
@@ -556,8 +596,7 @@ async function refresh() {
   const ae = document.activeElement;
   if (!(ae && ae.tagName === "SELECT" && ae.dataset.tgt)) render();
   const j = await api("/api/jobs");
-  $("log").textContent = (j.jobs || []).map(x => `[${x.started}] ${x.kind} ${x.vm || ""}: ${x.status}` +
-     (x.result ? " " + JSON.stringify(x.result) : "") + (x.log.length ? "\n    " + x.log.slice(-8).join("\n    ") : "")).join("\n");
+  renderConsole(j.jobs || []);
   const running = s.rows.some(r => r.busy);
   clearTimeout(refresh.t); refresh.t = setTimeout(refresh, running ? 2500 : 8000);
 }
