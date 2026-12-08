@@ -31,4 +31,23 @@ $r.partition_style_after = "$after"
 $r.converted = ($LASTEXITCODE -eq 0 -and "$after" -eq 'GPT')
 $r.ok = $r.converted
 if (-not $r.ok) { $r.errors += 'MBR2GPT /convert failed' }
+if ($r.converted) {
+  # MBR2GPT keeps the old 'System Reserved' partition as a GPT basic-data partition: Windows would mount it as D:
+  # at the next boot (taking the letter of the temp/data disk). Hide it (no default drive letter).
+  try {
+    Update-Disk -Number $disk.Number
+    $osPartNum = (Get-Partition -DriveLetter C).PartitionNumber
+    $hidden = @()
+    foreach ($p in @(Get-Partition -DiskNumber $disk.Number)) {
+      if ($p.PartitionNumber -eq $osPartNum) { continue }
+      if ($p.GptType -ne '{ebd0a0a2-b9e5-4433-87c0-68b6b72699c7}' -or $p.Size -gt 1.5GB) { continue }
+      Set-Partition -DiskNumber $disk.Number -PartitionNumber $p.PartitionNumber -NoDefaultDriveLetter $true -ErrorAction Stop
+      if ($p.DriveLetter -and [int][char]$p.DriveLetter -ne 0) {
+        Remove-PartitionAccessPath -DiskNumber $disk.Number -PartitionNumber $p.PartitionNumber -AccessPath "$($p.DriveLetter):\" -ErrorAction SilentlyContinue
+      }
+      $hidden += "$($p.PartitionNumber):$([math]::Round($p.Size / 1MB))MB"
+    }
+    $r.old_system_partition_hidden = $hidden
+  } catch { $r.warnings = @("could not hide the old System Reserved partition: $_") }
+}
 "VMMIG_JSON=" + ($r | ConvertTo-Json -Compress -Depth 3)
