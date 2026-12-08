@@ -221,6 +221,8 @@ def normalize(assessments, rows=None, runs=None):
             a.setdefault("current_size", r.get("size"))
             a.setdefault("resource_group", r.get("resource_group"))
             a.setdefault("subscription_id", r.get("subscription"))
+            if not a.get("power_state") and r.get("power"):
+                a["power_state"] = r["power"]
             if not a.get("status"):
                 a["status"] = NOT_ASSESSED
                 a.setdefault("target", r.get("target"))
@@ -417,7 +419,7 @@ def _vm_table(entries, width):
         alt = f"{_short(e.get('alternative'))}" if e.get("alternative") else ""
         if e.get("migration"):
             txt = (txt + " | " if txt else "") + f"migration: {e['migration']}"
-        data.append([_p(e.get("vm")), _p(e.get("resource_group")), _p(_short(e.get("current_size"))),
+        data.append([_p(f"{e.get('vm')} ({e['power_state']})" if e.get("power_state") else e.get("vm")), _p(e.get("resource_group")), _p(_short(e.get("current_size"))),
                      _p(_short(e.get("target"))), _status_cell(e["status"]),
                      _p(_price_text(e) + (f" - EOL {_eol(e, 'current')['date']}" if _eol(e, "current") else ""),
                         ParagraphStyle("pr", parent=CELL, fontName="Helvetica-Bold",
@@ -443,6 +445,7 @@ def _vm_detail(e, width):
         return f"{x.get('vcpu', '?')} vCPU / {x.get('mem_gb', '?'):g} GiB" if x and x.get("vcpu") else "-"
     facts = [
         ["Current size", _short(e.get("current_size")), "Target size", _short(e.get("target"))],
+        ["Power state", e.get("power_state") or "unknown", "", ""],
         ["Current spec", spec(c), "Target spec", spec(t)],
         ["OS", _os(e), "Path", PATH_LABEL.get(e.get("path"), e.get("path") or "-")],
         ["Generation", e.get("generation") or "?", "Security / controller",
@@ -528,7 +531,11 @@ def _discovery_section(disc, width):
     story = [Paragraph("Tenant discovery - Feb 2027 price impact", H1),
              Paragraph(f"{s.get('vms', len(rows))} VM(s) scanned in {len(disc.get('subscriptions') or []) or '?'} "
                        f"subscription(s); <b>{s.get('impacted', 0)}</b> impacted ({s.get('regional', 0)} by the regional "
-                       f"increase, {s.get('legacy', 0)} by the v1/v2 legacy update, {s.get('both', 0)} by both).", BODY),
+                       f"increase, {s.get('legacy', 0)} by the v1/v2 legacy update, {s.get('both', 0)} by both); "
+                       f"<b>{s.get('eol', 0)}</b> with an announced end of life ({s.get('eol_only', 0)} without price impact); "
+                       f"<b>{s.get('modernize', s.get('impacted', 0))}</b> VM(s) to modernize. Power state: "
+                       + (", ".join(f"{escape(str(k))} {v}" for k, v in sorted((s.get("by_power") or {}).items(), key=lambda x: -x[1])) or "-")
+                       + ".", BODY),
              Spacer(1, 6)]
     cw = width / 2 - 10
     imp = Counter()
@@ -540,27 +547,29 @@ def _discovery_section(disc, width):
     story.append(_grid([
         pie_chart(_counter_sorted(imp), PRICE_COLOR, w=cw, h=150, title="Price impact"),
         pie_chart([(k, v) for k, v in (s.get("disk_effort") or {}).items()], EFFORT_COLOR, w=cw, h=150,
-                  title="Disk migration effort (impacted VMs)"),
-        hbar_chart(sorted((s.get("by_region") or {}).items(), key=lambda x: -x[1]), w=cw, title="Impacted by region"),
+                  title="Disk migration effort (VMs to modernize)"),
+        hbar_chart(sorted((s.get("by_region") or {}).items(), key=lambda x: -x[1]), w=cw, title="To modernize by region"),
         hbar_chart(sorted((s.get("by_series") or {}).items(), key=lambda x: -x[1])[:10], w=cw,
-                   color=colors.HexColor("#8661c5"), title="Impacted by series"),
+                   color=colors.HexColor("#8661c5"), title="To modernize by series"),
     ], width))
-    imp_rows = [r for r in rows if r.get("impacted")]
+    imp_rows = [r for r in rows if r.get("modernize", r.get("impacted"))]
     if imp_rows:
-        hdr = ["VM", "Subscription / RG", "Region", "Size", "Impact", "Proposed targets", "Disks", "Effort"]
+        hdr = ["VM (state)", "Subscription / RG", "Region", "Size", "Impact / EOL", "Proposed targets", "Disks", "Effort"]
         data = [[_p(h, CELL_W) for h in hdr]]
         for r in imp_rows:
-            tg = ", ".join(_short(t.get("size") if isinstance(t, dict) else t) for t in (r.get("targets") or [])[:3])
+            tg = ", ".join(_short(t.get("size") if isinstance(t, dict) else t) for t in (r.get("targets") or [])[:3]) or (
+                "no automatic proposal - see the retirement guide" if r.get("targets_note") else "")
             dk = "; ".join(f"{d.get('role')}: {d.get('sku') or '?'} {d.get('size_gb') or '?'}G" for d in r.get("disks") or [])
-            data.append([_p(r.get("name")), _p(f"{r.get('subscription')} / {r.get('resource_group')}"),
+            data.append([_p(f"{r.get('name')} ({r.get('power') or 'unknown'})"), _p(f"{r.get('subscription')} / {r.get('resource_group')}"),
                          _p(r.get("location")), _p(_short(r.get("size"))),
-                         _p(_impact_label(r) + (f" +{r['impact']['regional_pct']}%" if (r.get("impact") or {}).get("regional_pct") else "")),
+                         _p(_impact_label(r) + (f" +{r['impact']['regional_pct']}%" if (r.get("impact") or {}).get("regional_pct") else "")
+                            + (f" - EOL {r['eol']['date']}" if r.get("eol") else "")),
                          _p(tg), _p(dk), _p(r.get("disk_effort"), ParagraphStyle(
                              "eff", parent=CELL, fontName="Helvetica-Bold",
                              textColor=EFFORT_COLOR.get(r.get("disk_effort"), DARK)))])
         t = Table(data, colWidths=[width * f for f in (0.12, 0.17, 0.09, 0.1, 0.14, 0.16, 0.15, 0.07)], repeatRows=1)
         t.setStyle(TableStyle(_table_style()))
-        story += [Spacer(1, 8), Paragraph("Impacted VMs", H2), t]
+        story += [Spacer(1, 8), Paragraph("VMs to modernize (price impact or end of life)", H2), t]
     return story
 
 

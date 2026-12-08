@@ -376,7 +376,7 @@ def _finish(v: Verdict, f, t, cs, ts, osp, forced=None, _depth=0, row=None):
         "incomplete": v.kinds("incomplete"), "warnings": v.kinds("warning"), "info": v.kinds("info"),
         "alternative": alt, "alternative_reason": alt_reason, "plan": plan,
         "target_spec": _spec_dict(ts), "current_spec": _spec_dict(cs), "price_impact": price,
-        "end_of_life": eol,
+        "end_of_life": eol, "power_state": f.get("power_state"),
     }
 
 

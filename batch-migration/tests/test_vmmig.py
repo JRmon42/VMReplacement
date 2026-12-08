@@ -361,6 +361,7 @@ class TestDiscover(unittest.TestCase):
         self.assertEqual((a["end_of_life"]["current"]["date"], a["end_of_life"]["target"]), ("2028-05-01", None))
         self.assertTrue(any(i["code"] == "EOL" for i in a["info"]))
         self.assertIsNone(rules.decide(facts(size="Standard_D4s_v5", guest=WIN_OK), "Standard_D4s_v6")["end_of_life"]["current"])
+        self.assertEqual(rules.decide(facts(size="Standard_D4s_v5", guest=WIN_OK), "Standard_D4s_v6")["power_state"], "running")
 
     def test_impact_rules(self):
         cases = [("Standard_DS2_v2", "westeurope", ["LEGACY_V1V2"], None),      # excluded from regional, legacy instead
@@ -417,6 +418,23 @@ class TestDiscover(unittest.TestCase):
             spreadsheet.write_xlsx(vr, os.path.join(d, "x.xlsx"))
             back = spreadsheet.load_xlsx(os.path.join(d, "x.xlsx"))
         self.assertEqual(back[0].candidates[0]["labels"], [vr[0].candidates[0]["labels"][0]])
+
+    def test_end_of_life_only_vms_get_targets_and_power_state(self):
+        base = {"resourceGroup": "rg", "subscriptionId": SUB, "location": "swedencentral", "osType": "Linux", "osDisk": {}}
+        vms = [{**base, "id": VM_ID.replace("vm1", "eol"), "name": "eol", "size": "Standard_D2s_v3", "power": "PowerState/deallocated"},
+               {**base, "id": VM_ID.replace("vm1", "gpu"), "name": "gpu", "size": "Standard_NC6s_v3"},
+               {**base, "id": VM_ID.replace("vm1", "ok"), "name": "ok", "size": "Standard_D2s_v5", "power": "PowerState/running"}]
+        rows = {r["name"]: r for r in discover.build_report(vms, [], [])}
+        eol = rows["eol"]
+        self.assertEqual((eol["impacted"], eol["modernize"], eol["power"]), (False, True, "deallocated"))
+        self.assertEqual(eol["targets"][0]["short"], "D2ds_v7")
+        self.assertIn("retirement guide", rows["gpu"]["targets_note"])
+        self.assertEqual((rows["ok"]["modernize"], rows["ok"]["targets"], rows["ok"]["targets_note"]), (False, [], ""))
+        s = discover.summarize(list(rows.values()))
+        self.assertEqual((s["impacted"], s["eol"], s["eol_only"], s["modernize"]), (0, 2, 2, 2))
+        self.assertEqual(s["by_power"], {"deallocated": 1, "unknown": 1, "running": 1})
+        vr = {r.name: r for r in discover.to_vmrows(list(rows.values()))}
+        self.assertEqual((sorted(vr), vr["eol"].power, vr["eol"].candidates[0]["size"]), (["eol", "gpu"], "deallocated", "Standard_D2ds_v7"))
 
 
 class TestPdfReport(unittest.TestCase):

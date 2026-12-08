@@ -48,6 +48,7 @@ class VmRow:
     resource_id: str = ""
     candidates: list = field(default_factory=list)  # [{"size": "Standard_..", "labels": [..]}]
     note: str = ""
+    power: str = ""  # running / deallocated / stopped / ... (tenant discovery; refreshed by the assessment)
 
     def to_dict(self):
         return asdict(self)

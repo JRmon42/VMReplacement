@@ -85,6 +85,8 @@
   #overlay { position: fixed; inset: 0; background: rgba(3,7,15,.85); display: flex; align-items: center; justify-content: center; z-index: 20; }
   #overlay .box { background: var(--panel); border: 1px solid var(--border); max-width: 820px; padding: 22px; border-radius: 14px; }
   .eol { background: #7b3fe4; }
+  .pw-run { background: #238636; } .pw-off { background: #4a5670; } .pw-stop { background: #b7791f; }
+  .pw-trans { background: var(--accent); } .pw-unk { background: transparent; border: 1px solid var(--border); color: var(--muted); font-weight: 500; }
   .imp-REGIONAL_2027 { background: #b7791f; } .imp-LEGACY_V1V2 { background: #c93c3c; } .imp-NOT_IMPACTED { background: #4a5670; }
   .eff-None { background: #238636; } .eff-Low { background: #4d8f2a; } .eff-Medium { background: #b7791f; }
   .eff-High { background: #c0392b; } .eff-Blocker { background: #7a0d0d; }
@@ -123,7 +125,7 @@
   <nav class="tabs" id="tabs">
     <button data-tab="settings">Settings</button>
     <button data-tab="discover">Discover<br>tenant</button>
-    <button data-tab="sheet">Spreadsheet</button>
+    <button data-tab="sheet">Discover<br>spreadsheet</button>
     <button data-tab="vms">VMs <span class="cnt" id="vmCnt">0</span></button>
   </nav>
   <div class="topright">
@@ -166,7 +168,7 @@
   <div id="subsBox" style="display:none"></div>
   <div class="form" style="margin-top:12px">
     <label><input id="discSkus" type="checkbox"> check target SKU availability per region (slower: ~1 min / region)</label>
-    <label><input id="discOnlyImp" type="checkbox" checked> only impacted VMs</label>
+    <label><input id="discOnlyImp" type="checkbox" checked> only VMs to modernize (price impact or end of life)</label>
   </div>
   <div class="sep"></div>
   <div class="bar" style="justify-content:flex-end"><span id="discMsg"></span><button id="discBtn" class="primary" disabled>&#9654; Scan selected subscriptions</button></div>
@@ -181,7 +183,7 @@
 </section>
 
 <section data-tab="sheet">
-  <h2>Spreadsheet</h2>
+  <h2>Discover spreadsheet</h2>
   <p class="lead">Target_Models... .xlsx or any file with the same columns, or a .csv of VM resource IDs.</p>
   <div class="bar"><input id="file" type="file" accept=".xlsx,.xlsm,.csv,.txt"> <button id="uploadBtn" class="primary">&#9654; Load</button>
   <span id="fileMsg"></span></div>
@@ -359,6 +361,17 @@ function eolBadge(e, prefix) {
   if (!e || !e.date) return "";
   return ` <a class="badge eol" style="text-decoration:none" href="${esc(e.url || EOL_URL)}" target="_blank" rel="noopener" title="${esc(e.summary)}">${prefix || ""}${e.status === "Retired" ? "retired" : "EOL"} ${esc(e.date)}</a>`;
 }
+const POWER = {running: ["Running", "pw-run", "the VM is running (billed)"],
+  deallocated: ["Deallocated", "pw-off", "stopped and deallocated: compute not billed; in-guest checks need it running"],
+  stopped: ["Stopped", "pw-stop", "stopped from the OS but still allocated: compute is STILL billed - deallocate it from Azure"],
+  starting: ["Starting", "pw-trans", "transitional state"], stopping: ["Stopping", "pw-trans", "transitional state"],
+  deallocating: ["Deallocating", "pw-trans", "transitional state"]};
+function powerBadge(p) {
+  const k = String(p || "").toLowerCase().replace("powerstate/", "");
+  const [label, cls, tip] = POWER[k] || [k && k !== "unknown" ? k : "state unknown", "pw-unk",
+    "power state not known yet: discover the tenant or assess the VM in live mode"];
+  return `<span class="badge ${cls}" title="${esc(tip)}">${esc(label)}</span>`;
+}
 const EOL_URL = "https://learn.microsoft.com/azure/virtual-machines/sizes/lifecycle/retirements-and-capacity-restrictions";
 
 function render() {
@@ -381,7 +394,7 @@ function render() {
     const canRb = run && !r.busy && (run.done || []).length > 0;
     html += `<tr><td><input type="checkbox" data-sel="${r.key}" ${selected.has(r.key) ? "checked" : ""}></td>
       <td>${dr ? `<a href="#" data-dtoggle="${esc(dr.id)}" title="NICs, disks and proposed targets">${open ? "&#9662;" : "&#9656;"} <b>${esc(r.name)}</b></a>` : `<b>${esc(r.name)}</b>`}<div class="small muted">${esc(r.app)}</div>
-        ${dr ? `<div class="small muted">${esc(dr.power)}${dr.zone ? " - zone " + esc(dr.zone) : ""}${dr.avset ? " - avset " + esc(dr.avset) : ""}</div>` : ""}${r.note ? `<div class="small act">${esc(r.note)}</div>` : ""}</td>
+        <div class="small">${powerBadge((a && a.power_state) || r.power || (dr && dr.power))}${dr && dr.zone ? ' <span class="muted">zone ' + esc(dr.zone) + "</span>" : ""}${dr && dr.avset ? ' <span class="muted">avset ' + esc(dr.avset) + "</span>" : ""}</div>${r.note ? `<div class="small act">${esc(r.note)}</div>` : ""}</td>
       <td>${esc(dr ? dr.subscription : r.subscription)}<div class="small muted">${esc(r.resource_group)}</div></td>
       <td>${esc((dr && dr.location) || r.location || "-")}</td>
       <td>${esc(r.size)}<div class="small muted">${esc(r.size_desc)}</div>${dr ? discCurrent(dr) : ""}</td>
@@ -526,7 +539,7 @@ function discRow(r) {
 function discCurrent(r) {
   const tg = r.targets.map(c => `<span class="tgt${c.available === false ? " na" : ""}" title="${esc(c.label + (c.desc ? " - " + c.desc : "") + (c.restriction ? " - " + c.restriction : ""))}">${esc(c.short)}</span>`).join("");
   return `<div class="small muted">${esc(r.series || "")} - ${esc(r.os_type || "")} ${esc(r.os)} - ${esc(r.hyperv_gen)} / ${esc(r.controller)}${r.security_type !== "Standard" ? " / " + esc(r.security_type) : ""}</div>
-    <div class="small">${r.nics.length} NIC(s), ${r.disks.length} disk(s) ${effBadge(r.disk_effort)}</div>${tg ? `<div class="small">proposed: ${tg}</div>` : ""}`;
+    <div class="small">${r.nics.length} NIC(s), ${r.disks.length} disk(s) ${effBadge(r.disk_effort)}</div>${tg ? `<div class="small">proposed: ${tg}</div>` : r.targets_note ? `<div class="small act" title="${esc(r.targets_note)}">no automatic proposal - see details</div>` : ""}`;
 }
 function discDetail(r) {
   const nics = r.nics.map(n => `<li><b>${esc(n.name)}</b>${n.accel ? " - Accelerated Networking" : n.accel === false ? " - no AccelNet" : ""}${n.nsg ? " - NSG " + esc(n.nsg) : ""}<br>` +
@@ -538,16 +551,19 @@ function discDetail(r) {
       <td>${effBadge(d.effort)}</td><td class="small">${d.reasons.map(esc).join("<br>")}</td></tr>`).join("") + "</table>";
   const tgl = r.targets.map(c => `<li>${esc(c.short)} - ${esc(c.label)}${c.desc ? " <span class='muted'>(" + esc(c.desc) + ")</span>" : ""}${c.available === false ? " <span class='err'>not available: " + esc(c.restriction || "") + "</span>" : c.available ? " <span class='ok'>available</span>" : ""}</li>`).join("");
   return `<div style="margin-bottom:6px"><b>Price impact:</b> <span class="small">${esc(r.impact.summary)}</span>${r.eol ? `<br><b>End of life:</b> <span class="small">${esc(r.eol.summary)}</span>` : ""}
-    <br><b>Proposed targets</b><ul class="small">${tgl || "<li>-</li>"}</ul><b>NICs</b><ul>${nics || "<li>-</li>"}</ul><b>Disks</b>${disks}</div>`;
+    <br><b>Power state:</b> ${powerBadge(r.power)}
+    <br><b>Proposed targets</b>${r.modernize && !r.impacted ? ' <span class="small muted">(end of life announced: modernize before it)</span>' : ""}<ul class="small">${tgl || `<li>${r.targets_note ? `<span class="act">${esc(r.targets_note)}</span>` : "-"}</li>`}</ul><b>NICs</b><ul>${nics || "<li>-</li>"}</ul><b>Disks</b>${disks}</div>`;
 }
 function renderDiscovery() {
   if (!DISC) return;
   const s = DISC.summary;
   const kv = o => Object.entries(o).sort((a, b) => b[1] - a[1]).map(([k, v]) => `${esc(k)}: ${v}`).join(", ") || "-";
-  $("discSummary").innerHTML = `<span><b>${s.vms}</b> VM(s)</span><span><b>${s.impacted}</b> impacted</span>` +
+  $("discSummary").innerHTML = `<span><b>${s.vms}</b> VM(s)</span><span><b>${s.modernize ?? s.impacted}</b> to modernize</span><span><b>${s.impacted}</b> price impacted</span>` +
+    `<span>end of life announced: <b>${s.eol ?? 0}</b>${s.eol_only ? ` (${s.eol_only} without price impact)` : ""}</span>` +
+    `<span>power state: ${Object.entries(s.by_power || {}).sort((a, b) => b[1] - a[1]).map(([k, v]) => powerBadge(k) + " " + v).join(" &nbsp;") || "-"}</span><br>` +
     `<span>regional +% (7 regions): <b>${s.regional}</b></span><span>legacy v1/v2: <b>${s.legacy}</b></span><span>both: <b>${s.both}</b></span><br>` +
-    `<span>impacted by region: ${kv(s.by_region)}</span><span>by series: ${kv(s.by_series)}</span><br>` +
-    `<span>impacted VMs by max disk effort: ${Object.entries(s.disk_effort).map(([k, v]) => effBadge(k) + " " + v).join(" &nbsp;")}</span>` +
+    `<span>to modernize by region: ${kv(s.by_region)}</span><span>by series: ${kv(s.by_series)}</span><br>` +
+    `<span>VMs to modernize by max disk effort: ${Object.entries(s.disk_effort).map(([k, v]) => effBadge(k) + " " + v).join(" &nbsp;")}</span>` +
     (DISC.sku_checked ? "" : ` <span class="muted">(target availability not checked)</span>`);
   $("discTools").style.display = "";
   $("discSource").innerHTML = `Rules: regional increase from 2027-02-01 in ${Object.entries(DISC.regions_2027).map(([k, v]) => esc(k) + " +" + v + "%").join(", ")}; ` +

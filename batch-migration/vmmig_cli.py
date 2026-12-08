@@ -304,16 +304,18 @@ def cmd_discover(args, input_fn=input):
                     idx.update(range(int(a), int(b or a) + 1))
             ids = [subs[i - 1]["id"] for i in sorted(idx) if 0 < i <= len(subs)]
     res = ctx.discover(ids, check_skus=args.check_skus, echo=print)
-    rows = [r for r in res["rows"] if r["impacted"] or not args.only_impacted]
+    rows = [r for r in res["rows"] if r["modernize"] or not args.only_impacted]
     s = res["summary"]
     print(f"\n{s['vms']} VM(s) scanned in {len(ids)} subscription(s): {s['impacted']} impacted "
-          f"(regional {s['regional']}, legacy v1/v2 {s['legacy']}, both {s['both']})")
+          f"(regional {s['regional']}, legacy v1/v2 {s['legacy']}, both {s['both']}); {s['eol']} with an end of life "
+          f"({s['eol_only']} without price impact); {s['modernize']} to modernize")
     for r in rows:
-        if not r["impacted"]:
+        if not r["modernize"]:
             continue
         tg = ", ".join(c["short"] + ("(n/a)" if c["available"] is False else "") for c in r["targets"][:4]) or "-"
-        print(f"  {r['name']:<28} {r['location']:<15} {sizes.short(r['size'] or ''):<16} "
-              f"{'+'.join(r['impact']['codes']):<27} disks={len(r['disks'])}/{r['disk_effort']:<7} -> {tg}")
+        eol = f" EOL {r['eol']['date']}" if r["eol"] else ""
+        print(f"  {r['name']:<28} {r['power']:<12} {r['location']:<15} {sizes.short(r['size'] or ''):<16} "
+              f"{'+'.join(r['impact']['codes']) + eol:<42} disks={len(r['disks'])}/{r['disk_effort']:<7} -> {tg}")
     out = Path(args.out)
     out.parent.mkdir(parents=True, exist_ok=True)
     if out.suffix.lower() == ".json":
@@ -370,7 +372,7 @@ def main(argv=None, input_fn=input):
     p.add_argument("--subscription", action="append", help="subscription ID or name (repeatable; default: ask)")
     p.add_argument("--all-subscriptions", action="store_true", help="scan every enabled subscription of the tenant")
     p.add_argument("--check-skus", action="store_true", help="check target size availability per region (slower)")
-    p.add_argument("--only-impacted", action="store_true", help="write only the VMs impacted by the price updates")
+    p.add_argument("--only-impacted", action="store_true", help="write only the VMs to modernize: impacted by the price updates or with an announced end of life")
     p.add_argument("--out", default="vmmig_discovery.csv",
                    help=".csv (one row per VM), .json (full detail) or .xlsx (impacted VMs, loadable by assess/migrate)")
 

@@ -132,7 +132,7 @@ def create_app(state: State | None = None, token: str | None = None) -> Flask:
             cands.append({"size": c["size"], "short": sizes.short(c["size"]), "labels": c["labels"],
                           "desc": f"{s.vcpu} vCPU / {s.mem_gb:g} GiB / temp {s.temp_gb or 0} GiB / {sizes.generation_label(c['size'])}" if s else ""})
         return {**{x: r.get(x) for x in ("key", "name", "subscription", "resource_group", "app", "cpu_peak", "mem_peak",
-                                         "migration_status", "temp_disk", "location", "resource_id", "note")},
+                                         "migration_status", "temp_disk", "location", "resource_id", "note", "power")},
                 "size": sizes.short(r["size"] or "?"),
                 "size_desc": f"{cs.vcpu} vCPU / {cs.mem_gb:g} GiB / temp {cs.temp_gb or 0} GiB" if cs else "",
                 "price_impact": discover.price_impact(r["size"], None, r.get("location")) if r.get("size") else None,
@@ -379,8 +379,9 @@ def create_app(state: State | None = None, token: str | None = None) -> Flask:
             with S.lock:
                 disc["result"], disc["status"] = res, "done"
             s = res["summary"]
-            echo(f"discovery: {s['vms']} VM(s), {s['impacted']} impacted")
-            return {"vms": s["vms"], "impacted": s["impacted"]}
+            echo(f"discovery: {s['vms']} VM(s), {s['impacted']} price impacted, {s['eol']} with an end of life, "
+                 f"{s['modernize']} to modernize")
+            return {"vms": s["vms"], "impacted": s["impacted"], "eol": s["eol"], "modernize": s["modernize"]}
         with S.lock:
             S.discovery = disc
         disc["job"] = new_job("discover", DISCOVER_KEY, fn)
@@ -408,7 +409,7 @@ def create_app(state: State | None = None, token: str | None = None) -> Flask:
         buf = io.StringIO()
         w = csv.writer(buf, delimiter=";")
         w.writerow(discover.CSV_HEADER)
-        w.writerows(discover.csv_rows([r for r in res["rows"] if r["impacted"] or not only]))
+        w.writerows(discover.csv_rows([r for r in res["rows"] if r.get("modernize", r["impacted"]) or not only]))
         return app.response_class(buf.getvalue(), mimetype="text/csv",
                                   headers={"Content-Disposition": "attachment; filename=vmmig_discovery.csv"})
 
@@ -429,7 +430,7 @@ def create_app(state: State | None = None, token: str | None = None) -> Flask:
             for i, r in enumerate(rows, start=1):
                 r.key = f"d{i}"
             if not rows:
-                return jsonify(ok=False, error="No (non-VMSS) VM to load" + (" - none is impacted" if body.get("only_impacted", not ids) else "")), 400
+                return jsonify(ok=False, error="No (non-VMSS) VM to load" + (" - none is impacted by the price changes nor has an end of life" if body.get("only_impacted", not ids) else "")), 400
             S.rows = {r.key: r.to_dict() for r in rows}
             S.order = [r.key for r in rows]
             S.assess, S.runs, S.filename = {}, {}, "tenant discovery"
@@ -441,13 +442,13 @@ def create_app(state: State | None = None, token: str | None = None) -> Flask:
         import csv
         buf = io.StringIO()
         w = csv.writer(buf, delimiter=";")
-        w.writerow(["VM", "Current", "Target", "Status", "Path", "Reasons", "Alternative", "Alternative reason", "Migration",
+        w.writerow(["VM", "Power state", "Current", "Target", "Status", "Path", "Reasons", "Alternative", "Alternative reason", "Migration",
                     "Price impact Feb-2027", "Price impact details", "End of life (current)", "End of life (target)"])
         with S.lock:
             for k in S.order:
                 a = S.assess.get(k) or {}
                 reasons = " | ".join(i["message"] for x in ("blockers", "actions", "incomplete") for i in a.get(x) or [])
-                w.writerow([S.rows[k]["name"], S.rows[k]["size"], a.get("target"), a.get("status"), a.get("path"), reasons,
+                w.writerow([S.rows[k]["name"], a.get("power_state") or S.rows[k].get("power") or "", S.rows[k]["size"], a.get("target"), a.get("status"), a.get("path"), reasons,
                             a.get("alternative"), a.get("alternative_reason"), (S.runs.get(k) or {}).get("status"),
                             "+".join((a.get("price_impact") or {}).get("codes") or []),
                             (a.get("price_impact") or {}).get("summary"),

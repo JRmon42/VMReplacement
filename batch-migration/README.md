@@ -127,7 +127,8 @@ python vmmig_cli.py discover --all-subscriptions --only-impacted --out impacted.
 - charts: verdict pie, migration paths, current vs target capacity (vCPU / memory), series moves, price impact, top findings;
 - VM overview table with coloured verdicts, key findings and suggested alternative (plus the migration status when a run exists);
 - one detail card per VM: current / target spec, OS, generation, security type, controller, blockers / actions / missing / warnings / info, migration plan;
-- when a tenant discovery was run: price-impact and disk-effort pies, impacted VMs by region and series, impacted VM table with proposed targets, disks and effort.
+- when a tenant discovery was run: price-impact and disk-effort pies, VMs to modernize (price impact or end of life) by region and series, and a table of those VMs with power state, end-of-life date, proposed targets, disks and effort;
+- the power state of each VM (overview and detail card).
 
 Web: after assessing, use **Export the assessment report (PDF, with charts)** under the VM table (`GET /api/report.pdf`).
 Standalone, from saved results:
@@ -152,13 +153,14 @@ It only needs `az login` (Reader on the subscriptions) and works in offline and 
      norwayeast / norwaywest +9 %, southeastasia +8 %. It applies to **every series except** Bv1, D, Ds, F, Fs, G, Gs, L, NP, HCS,
      Av2, Amv2, Dv2, Dsv2, Fsv2, Lsv2, Dsv7, Ddsv7, Dlsv7, Dldsv7, Esv7 and Edsv7.
    - **Legacy v1/v2 price update**: the excluded v1/v2 series above, in every region. The advisory gives no percentage.
-4. Propose target sizes for each impacted VM, best first:
+4. Propose target sizes for each **VM to modernize**, best first. A VM is to modernize when it is impacted by the price updates **or** when its size has an announced **end of life** (e.g. Dsv3 / Esv3 on 2029-11-15, even in a region without price increase):
    - **v7 Intel**, which is excluded from the regional increase;
    - then v6 AMD, v6 Intel, Falsv6 for compute-type sizes;
    - then a v7 without temp disk (Linux only);
    - then the **v5 fallback** (Gen1/SCSI, no OS change).
    
    B v1 goes to Bsv2/Basv2, and L v1/v2 to Lsv3/Lasv3. Sizing keeps at least the same vCPU **and** memory: D13_v2 → E8, and G2 → E8 (not E4). With `--check-skus` (or the checkbox), each target is marked available or restricted in the VM's region and subscription.
+   Specialised series (GPU NC / NV, HPC HB / HC, confidential DC, M, NP) get **no automatic proposal**: the VM is flagged "no automatic proposal" with a link to the Microsoft retirement guide, to pick the successor by hand (it often needs a new disk or a different security type, not a resize).
 5. List each VM's **NICs**: private and public IPs, subnet, NSG, Accelerated Networking.
 6. List each VM's **managed disks** with their type, size, performance, caching, generation, controllers, sharing and encryption, plus a **migration effort** and the reasons for it:
 
@@ -170,7 +172,7 @@ It only needs `az login` (Reader on the subscriptions) and works in offline and 
 | High | shared disk (`maxShares` > 1); Linux ADE (not supported with NVMe); unmanaged VHD; ephemeral OS disk |
 | Blocker | Write Accelerator (M-series only) |
 
-The Discover tenant tab shows per-region, per-series and per-effort counts; it has no VM table of its own. When the scan finishes, the VMs are listed directly in the **VMs** tab (the page switches to it automatically) (only the impacted ones, or all of them if **only impacted VMs** is unchecked), with the proposed targets as candidates for the usual assess → migrate flow. Each row shows the series, OS / generation / controller, NIC / disk counts with the maximum disk effort, and the proposed targets. Click ▸ on the VM name (or **Expand all**) for the NIC, disk and target details. **Reload scan results into the VM table** brings them back after loading a spreadsheet. **Download discovery (CSV)** exports one row per VM.
+The Discover tenant tab shows the counts: VMs to modernize, price impacted, end of life announced (and how many without price impact), power states, and per-region, per-series and per-effort counts; it has no VM table of its own. When the scan finishes, the VMs are listed directly in the **VMs** tab (the page switches to it automatically) (only the VMs to modernize, or all of them if **only VMs to modernize (price impact or end of life)** is unchecked), with the proposed targets as candidates for the usual assess → migrate flow. Each row shows a **power state** badge (Running, Deallocated, Stopped = still allocated and billed, Starting / Stopping / Deallocating, or "state unknown" for spreadsheet VMs until they are assessed in live mode; the assessment refreshes it), the series, OS / generation / controller, NIC / disk counts with the maximum disk effort, and the proposed targets. Click ▸ on the VM name (or **Expand all**) for the NIC, disk and target details. **Reload scan results into the VM table** brings them back after loading a spreadsheet. **Download discovery (CSV)** exports one row per VM.
 
 ## Usage: web interface
 
@@ -179,7 +181,7 @@ python webapp.py --port 5000 --workdir vmmig-runs
 # open http://127.0.0.1:5000  (bound to localhost only, per-session token)
 ```
 
-The page is a dark dashboard with tabs: **Settings**, **Discover tenant**, **Spreadsheet**, and **VMs** (with a VM count). A **console** docked at the bottom of the page shows the jobs and their log (newest first) from every tab, with a running / done / error summary. Drag its top edge to resize it, or click **Hide / Show** to collapse it to its title bar; the size and state are remembered. The header shows the current mode, DRY-RUN, the tenant and the loaded file, plus a **Reload** button. Under the title, the header shows the **GitHub commit** (short hash, linked to the commit on GitHub) and its **commit date**, so you can check which version is running. In a git clone it comes from `git log` (`+ local changes` when files were modified). In a GitHub **Download ZIP** it comes from `vmmig/_version.txt`, which GitHub fills in when it builds the ZIP (the `export-subst` setting in `.gitattributes`). Otherwise it shows `commit unknown`. Restart the web server after updating the code. The active tab is remembered, and each tab has its own URL (`#settings`, `#discover`, `#sheet`, `#vms`; `#log` opens the console). After an upload or a discovery scan the page switches to the VMs tab.
+The page is a dark dashboard with tabs: **Settings**, **Discover tenant**, **Discover spreadsheet** and **VMs** (with a VM count). A **console** docked at the bottom of the page shows the jobs and their log (newest first) from every tab, with a running / done / error summary. Drag its top edge to resize it, or click **Hide / Show** to collapse it to its title bar; the size and state are remembered. The header shows the current mode, DRY-RUN, the tenant and the loaded file, plus a **Reload** button. Under the title, the header shows the **GitHub commit** (short hash, linked to the commit on GitHub) and its **commit date**, so you can check which version is running. In a git clone it comes from `git log` (`+ local changes` when files were modified). In a GitHub **Download ZIP** it comes from `vmmig/_version.txt`, which GitHub fills in when it builds the ZIP (the `export-subst` setting in `.gitattributes`). Otherwise it shows `commit unknown`. Restart the web server after updating the code. The active tab is remembered, and each tab has its own URL (`#settings`, `#discover`, `#sheet`, `#vms`; `#log` opens the console). After an upload or a discovery scan the page switches to the VMs tab.
 
 1. Acknowledge the red warning by typing the confirmation sentence.
 2. **Settings**: offline preview, or live mode (tenant and subscription mapping). Live mode starts in **dry-run**.

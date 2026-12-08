@@ -303,6 +303,16 @@ def propose_targets(size: str | None, os_type: str | None = None, location: str 
     return out
 
 
+def targets_note(r: dict) -> str:
+    """Why a VM to modernize has no automatic target proposal ('' when it has one or needs none)."""
+    if not r.get("modernize") or r.get("targets"):
+        return ""
+    if r.get("vmss"):
+        return "VM scale set instance: change the size in the scale set model"
+    return (f"No automatic proposal for the {r.get('series') or '?'} series (specialised GPU / HPC / confidential / "
+            f"memory-optimised or unknown size): choose its successor from the retirement guide ({RETIREMENT_SOURCE})")
+
+
 # --------------------------------------------------------------------------- disks
 DISK_TYPES = {
     "Premium_LRS": "Premium SSD (LRS)", "Premium_ZRS": "Premium SSD (ZRS)", "PremiumV2_LRS": "Premium SSD v2",
@@ -489,6 +499,8 @@ def build_report(vm_recs, disk_recs, nic_recs, sub_names=None, live_by_loc=None)
             vm["hyperv_gen"] = rowdisks[0].get("hyperv_gen") if rowdisks else None
         imp = impact(size, loc)
         impacted = imp["codes"] != [IMPACT_NONE]
+        eol = retirement(size)
+        modernize = impacted or eol is not None
         disk_eff = "None"
         for d in rowdisks:
             disk_eff = _max_effort(disk_eff, d["effort"])
@@ -508,21 +520,29 @@ def build_report(vm_recs, disk_recs, nic_recs, sub_names=None, live_by_loc=None)
             "hyperv_gen": vm["hyperv_gen"] or "?", "security_type": r.get("securityType") or "Standard",
             "controller": r.get("controller") or "SCSI", "vmss": bool(r.get("vmss")), "avset": _short_id(r.get("avset")),
             "app": ((r.get("tags") or {}).get("ST-APP-NAME") or ""),
-            "impact": imp, "impacted": impacted, "eol": retirement(size),
-            "targets": propose_targets(size, r.get("osType"), loc, live) if impacted and not r.get("vmss") else [],
+            "impact": imp, "impacted": impacted, "eol": eol, "modernize": modernize,
+            "modernize_reason": " + ".join(x for x in ("price impact" if impacted else "",
+                                                        f"end of life {eol['date']}" if eol else "") if x),
+            "targets": propose_targets(size, r.get("osType"), loc, live) if modernize and not r.get("vmss") else [],
             "nics": vm_nics, "disks": rowdisks, "disk_effort": disk_eff,
         })
-    out.sort(key=lambda x: (not x["impacted"], x["subscription"] or "", x["resource_group"] or "", x["name"]))
+        out[-1]["targets_note"] = targets_note(out[-1])
+    out.sort(key=lambda x: (not x["modernize"], x["subscription"] or "", x["resource_group"] or "", x["name"]))
     return out
 
 
 def summarize(rows: list[dict]) -> dict:
-    s = {"vms": len(rows), "impacted": 0, "regional": 0, "legacy": 0, "both": 0, "by_region": {}, "by_series": {},
-         "disk_effort": {k: 0 for k in EFFORT_ORDER}}
+    """Counts. by_region / by_series / disk_effort cover the VMs to modernize (price impact OR end of life announced)."""
+    s = {"vms": len(rows), "impacted": 0, "eol": 0, "eol_only": 0, "modernize": 0, "regional": 0, "legacy": 0, "both": 0,
+         "by_region": {}, "by_series": {}, "by_power": {}, "disk_effort": {k: 0 for k in EFFORT_ORDER}}
     for r in rows:
         c = r["impact"]["codes"]
-        if r["impacted"]:
-            s["impacted"] += 1
+        s["impacted"] += r["impacted"]
+        s["eol"] += r.get("eol") is not None
+        s["eol_only"] += r.get("eol") is not None and not r["impacted"]
+        s["by_power"][r.get("power") or "unknown"] = s["by_power"].get(r.get("power") or "unknown", 0) + 1
+        if r.get("modernize", r["impacted"]):
+            s["modernize"] += 1
             s["by_region"][r["location"]] = s["by_region"].get(r["location"], 0) + 1
             s["by_series"][r["series"] or "?"] = s["by_series"].get(r["series"] or "?", 0) + 1
             s["disk_effort"][r["disk_effort"]] += 1
@@ -546,7 +566,7 @@ def discover(az: Az, subscriptions: list[str], sub_names: dict | None = None, ch
     live = {}
     if check_skus and skus is not None:
         pairs = sorted({(v["subscriptionId"], (v.get("location") or "").lower()) for v in vms
-                        if impact(v.get("size"), v.get("location"))["codes"] != [IMPACT_NONE]})
+                        if impact(v.get("size"), v.get("location"))["codes"] != [IMPACT_NONE] or retirement(v.get("size"))})
         for sub, loc in pairs:
             try:
                 live[(sub, loc)] = skus.region(sub, loc)
@@ -558,19 +578,21 @@ def discover(az: Az, subscriptions: list[str], sub_names: dict | None = None, ch
 
 
 def to_vmrows(rows: list[dict], only_impacted: bool = True):
-    """Discovery rows -> spreadsheet.VmRow list for the assess / migrate table."""
+    """Discovery rows -> spreadsheet.VmRow list for the assess / migrate table.
+
+    only_impacted keeps the VMs to modernize: price impact (Feb 2027) or end of life announced."""
     from .spreadsheet import VmRow
 
     out = []
     for i, r in enumerate(rows, start=1):
-        if only_impacted and not r["impacted"]:
+        if only_impacted and not r.get("modernize", r["impacted"]):
             continue
         if r.get("vmss"):
             continue
         cs = sizes.get(r["size"])
         vr = VmRow(key=f"d{i}", name=r["name"], resource_group=r["resource_group"], subscription=r["subscription_id"],
                    app=r.get("app") or "", size=sizes.norm(r["size"]), original_size=sizes.norm(r["size"]),
-                   location=r["location"], resource_id=r["id"],
+                   location=r["location"], resource_id=r["id"], power=r.get("power") or "",
                    temp_disk=("Yes - %dGB" % cs.temp_gb if cs and cs.temp_gb else ("No" if cs else "")),
                    candidates=[{"size": c["size"], "labels": [c["label"]]} for c in r["targets"]])
         out.append(vr)
