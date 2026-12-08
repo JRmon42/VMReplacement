@@ -107,7 +107,7 @@
   <a id="reportLink" href="#">Download report (CSV)</a>
   <div id="globalMsg" class="err"></div>
   <table>
-    <thead><tr><th></th><th>VM</th><th>Subscription / RG</th><th>Current</th><th>Peaks</th><th>Target size</th><th>Status</th><th>Actions</th></tr></thead>
+    <thead><tr><th></th><th>VM</th><th>Subscription / RG</th><th>Region</th><th>Current</th><th>Price impact (Feb 2027) / end of life</th><th>Peaks</th><th>Target size</th><th>Status</th><th>Actions</th></tr></thead>
     <tbody id="rows"></tbody>
   </table>
   <div id="pdfBox" style="display:none; margin-top:10px; padding:8px 12px; background:#eef6fc; border-left:4px solid #0078d4">
@@ -267,15 +267,20 @@ function render() {
     opts.push(`<option value="__custom">other size...</option>`);
     const fresh = a && a.target === t;
     const status = r.busy ? `<span class="badge running">RUNNING</span>` :
-      (a ? `<span class="badge ${a.status}">${a.status}</span>${fresh ? "" : ' <span class="small muted">(for ' + esc((a.target||"").replace("Standard_","")) + ")</span>"}${a.provisional ? ' <span class="small muted">provisional</span>' : ""}${priceBadges(a.price_impact)}${a.end_of_life ? `<div style="margin-top:3px">${eolBadge(a.end_of_life.current)}${eolBadge(a.end_of_life.target, "target ")}</div>` : ""}` : "");
+      (a ? `<span class="badge ${a.status}">${a.status}</span>${fresh ? "" : ' <span class="small muted">(for ' + esc((a.target||"").replace("Standard_","")) + ")</span>"}${a.provisional ? ' <span class="small muted">provisional</span>' : ""}` : "");
+    const pi = (a && a.price_impact) || r.price_impact, eolCur = (a && a.end_of_life) ? a.end_of_life.current : r.eol;
+    const price = pi ? `${priceBadges(pi)}<div class="small muted">${esc(pi.summary)}</div>` : '<span class="muted">-</span>';
+    const eol = eolBadge(eolCur) + (a && a.end_of_life ? eolBadge(a.end_of_life.target, "target ") : "");
     const dr = discRow(r), open = dr && discOpen.has(dr.id);
     const canMig = fresh && a.status === "GO" && !r.busy && $("mode").value === "live";
     const canRb = run && !r.busy && (run.done || []).length > 0;
     html += `<tr><td><input type="checkbox" data-sel="${r.key}" ${selected.has(r.key) ? "checked" : ""}></td>
       <td>${dr ? `<a href="#" data-dtoggle="${esc(dr.id)}" title="NICs, disks and proposed targets">${open ? "&#9662;" : "&#9656;"} <b>${esc(r.name)}</b></a>` : `<b>${esc(r.name)}</b>`}<div class="small muted">${esc(r.app)}</div>
         ${dr ? `<div class="small muted">${esc(dr.power)}${dr.zone ? " - zone " + esc(dr.zone) : ""}${dr.avset ? " - avset " + esc(dr.avset) : ""}</div>` : ""}${r.note ? `<div class="small act">${esc(r.note)}</div>` : ""}</td>
-      <td>${esc(dr ? dr.subscription : r.subscription)}<div class="small muted">${esc(r.resource_group)}${dr ? " - " + esc(dr.location) : ""}</div></td>
+      <td>${esc(dr ? dr.subscription : r.subscription)}<div class="small muted">${esc(r.resource_group)}</div></td>
+      <td>${esc((dr && dr.location) || r.location || "-")}</td>
       <td>${esc(r.size)}<div class="small muted">${esc(r.size_desc)}</div>${dr ? discCurrent(dr) : ""}</td>
+      <td style="max-width:260px">${price}${eol ? `<div style="margin-top:3px">${eol}</div>` : ""}</td>
       <td class="small">CPU ${r.cpu_peak ?? "-"}%<br>Mem ${r.mem_peak ?? "-"}%</td>
       <td><select data-tgt="${r.key}">${opts.join("")}</select></td>
       <td>${status}${run ? `<div class="small">migration: <b>${esc(run.status)}</b></div>` : ""}</td>
@@ -290,7 +295,7 @@ function render() {
       if (a && a.plan && a.plan.length && ["GO", "ACTION_REQUIRED"].includes(a.status))
         d += `<div class="small muted">Plan (${esc(a.path)}): ${a.plan.map(p => esc(p.id)).join(" &rarr; ")}</div>`;
       if (run) d += `<div class="small">Run: ${esc(run.status)} ${run.error ? '<span class="why">' + esc(run.error) + "</span>" : ""} ${esc(run.rollback_hint || "")}<br>Folder: ${esc(run.dir || "")}</div>`;
-      html += `<tr class="detail"><td></td><td colspan="7">${d}</td></tr>`;
+      html += `<tr class="detail"><td></td><td colspan="9">${d}</td></tr>`;
     }
   }
   tb.innerHTML = html;
@@ -362,13 +367,9 @@ function effBadge(e) { return `<span class="badge eff-${esc(e)}">${esc(e)}</span
 function discRow(r) {
   return DISC && r.resource_id ? DISC.byId[r.resource_id.toLowerCase()] : null;
 }
-function impBadges(i) {
-  return i.codes.map(c => `<span class="badge imp-${esc(c)}">${c === "REGIONAL_2027" ? "+" + (i.regional_pct ?? "") + "% region" : c === "LEGACY_V1V2" ? "legacy v1/v2" : "not impacted"}</span>`).join(" ");
-}
 function discCurrent(r) {
   const tg = r.targets.map(c => `<span class="tgt${c.available === false ? " na" : ""}" title="${esc(c.label + (c.desc ? " - " + c.desc : "") + (c.restriction ? " - " + c.restriction : ""))}">${esc(c.short)}</span>`).join("");
   return `<div class="small muted">${esc(r.series || "")} - ${esc(r.os_type || "")} ${esc(r.os)} - ${esc(r.hyperv_gen)} / ${esc(r.controller)}${r.security_type !== "Standard" ? " / " + esc(r.security_type) : ""}</div>
-    <div title="${esc(r.impact.summary)}">${impBadges(r.impact)}${eolBadge(r.eol)}</div>
     <div class="small">${r.nics.length} NIC(s), ${r.disks.length} disk(s) ${effBadge(r.disk_effort)}</div>${tg ? `<div class="small">proposed: ${tg}</div>` : ""}`;
 }
 function discDetail(r) {

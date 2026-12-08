@@ -135,6 +135,8 @@ def create_app(state: State | None = None, token: str | None = None) -> Flask:
                                          "migration_status", "temp_disk", "location", "resource_id", "note")},
                 "size": sizes.short(r["size"] or "?"),
                 "size_desc": f"{cs.vcpu} vCPU / {cs.mem_gb:g} GiB / temp {cs.temp_gb or 0} GiB" if cs else "",
+                "price_impact": discover.price_impact(r["size"], None, r.get("location")) if r.get("size") else None,
+                "eol": discover.retirement(r["size"]) if r.get("size") else None,
                 "candidates": cands, "assessment": S.assess.get(k), "run": S.runs.get(k), "busy": k in S.busy}
 
     # ------------------------------------------------------------------ pages

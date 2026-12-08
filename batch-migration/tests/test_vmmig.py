@@ -516,6 +516,8 @@ class TestWeb(unittest.TestCase):
             self.assertEqual((s["filename"], s["rows"][0]["name"], s["rows"][0]["candidates"][0]["short"]),
                              ("tenant discovery", "vm1", "D4ds_v7"))
             self.assertTrue(s["rows"][0]["resource_id"])  # the UI joins table 3 to the discovery rows on it
+            self.assertEqual((s["rows"][0]["location"], s["rows"][0]["price_impact"]["codes"], s["rows"][0]["eol"]["date"]),
+                             ("westeurope", ["LEGACY_V1V2"], "2028-05-01"))  # table 3 region / price / EOL columns
             self.assertEqual(c.post("/api/discovery/load", json={"only_impacted": False}, headers=H).json["count"], 2)
             vm2 = ARG_VMS[1]["id"]
             self.assertEqual(c.post("/api/discovery/load", json={"ids": [vm2]}, headers=H).json["count"], 1)
