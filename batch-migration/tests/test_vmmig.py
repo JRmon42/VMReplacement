@@ -515,6 +515,8 @@ class TestWeb(unittest.TestCase):
             s = c.get("/api/state", headers=H).json
             self.assertEqual((s["filename"], s["rows"][0]["name"], s["rows"][0]["candidates"][0]["short"]),
                              ("tenant discovery", "vm1", "D4ds_v7"))
+            self.assertTrue(s["rows"][0]["resource_id"])  # the UI joins table 3 to the discovery rows on it
+            self.assertEqual(c.post("/api/discovery/load", json={"only_impacted": False}, headers=H).json["count"], 2)
             vm2 = ARG_VMS[1]["id"]
             self.assertEqual(c.post("/api/discovery/load", json={"ids": [vm2]}, headers=H).json["count"], 1)
             self.assertEqual(c.get("/api/report.pdf", headers=H).status_code, 400)  # nothing assessed yet

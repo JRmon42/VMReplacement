@@ -572,8 +572,7 @@ def to_vmrows(rows: list[dict], only_impacted: bool = True):
                    app=r.get("app") or "", size=sizes.norm(r["size"]), original_size=sizes.norm(r["size"]),
                    location=r["location"], resource_id=r["id"],
                    temp_disk=("Yes - %dGB" % cs.temp_gb if cs and cs.temp_gb else ("No" if cs else "")),
-                   candidates=[{"size": c["size"], "labels": [c["label"]]} for c in r["targets"]],
-                   note="" if r["impacted"] else "Not impacted by the price updates")
+                   candidates=[{"size": c["size"], "labels": [c["label"]]} for c in r["targets"]])
         out.append(vr)
     return out
 

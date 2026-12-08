@@ -170,8 +170,7 @@ It only needs `az login` (Reader on the subscriptions) and works in offline and 
 | High | shared disk (`maxShares` > 1); Linux ADE (not supported with NVMe); unmanaged VHD; ephemeral OS disk |
 | Blocker | Write Accelerator (M-series only) |
 
-The web panel shows per-region, per-series and per-effort counts, with expandable NIC and disk details and a filter.
-**Send impacted VMs to the migration table** (or only the checked ones) loads them into table 3, with the proposed targets as candidates, for the usual assess → migrate flow. **Download discovery (CSV)** exports one row per VM.
+Panel 2a shows per-region, per-series and per-effort counts; it has no VM table of its own. When the scan finishes, the VMs are listed directly in table **3. VMs** (only the impacted ones, or all of them if **only impacted VMs** is unchecked), with the proposed targets as candidates for the usual assess → migrate flow. Each row shows the region, series, OS / generation / controller, price-impact and end-of-life badges, NIC / disk counts with the maximum disk effort, and the proposed targets. Click ▸ on the VM name (or **Expand all**) for the NIC, disk and target details. **Reload scan results into the VM table (3)** brings them back after loading a spreadsheet. **Download discovery (CSV)** exports one row per VM.
 
 ## Usage: web interface
 
@@ -182,7 +181,7 @@ python webapp.py --port 5000 --workdir vmmig-runs
 
 1. Acknowledge the red warning by typing the confirmation sentence.
 2. **Settings**: offline preview, or live mode (tenant and subscription mapping). Live mode starts in **dry-run**.
-3. **Discover** the tenant (panel 2a, see above) and send the impacted VMs to the table, **or upload** the spreadsheet (or any spreadsheet in the same format, or a CSV of resource IDs).
+3. **Discover** the tenant (panel 2a, see above; the VMs land in table 3), **or upload** the spreadsheet (or any spreadsheet in the same format, or a CSV of resource IDs).
 4. The table lists every VM. You can select VMs one by one or **all in one click**.
 5. **Choose the target size** among the candidates from the spreadsheet. The *Assess* button stays greyed out until a target is selected.
 6. **Assess**: the verdict is shown under each VM, with its **Feb-2027 price impact** badge (`€ +9% region`, `€ legacy v1/v2` or `€ not impacted`, plus `target +x%` when the chosen target is itself in the regional increase; hover for details). If the target will not work, the reason and a **doable alternative** are shown, and one click applies the alternative.

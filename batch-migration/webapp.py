@@ -132,7 +132,7 @@ def create_app(state: State | None = None, token: str | None = None) -> Flask:
             cands.append({"size": c["size"], "short": sizes.short(c["size"]), "labels": c["labels"],
                           "desc": f"{s.vcpu} vCPU / {s.mem_gb:g} GiB / temp {s.temp_gb or 0} GiB / {sizes.generation_label(c['size'])}" if s else ""})
         return {**{x: r.get(x) for x in ("key", "name", "subscription", "resource_group", "app", "cpu_peak", "mem_peak",
-                                         "migration_status", "temp_disk", "location", "note")},
+                                         "migration_status", "temp_disk", "location", "resource_id", "note")},
                 "size": sizes.short(r["size"] or "?"),
                 "size_desc": f"{cs.vcpu} vCPU / {cs.mem_gb:g} GiB / temp {cs.temp_gb or 0} GiB" if cs else "",
                 "candidates": cands, "assessment": S.assess.get(k), "run": S.runs.get(k), "busy": k in S.busy}
@@ -422,12 +422,12 @@ def create_app(state: State | None = None, token: str | None = None) -> Flask:
                 return jsonify(ok=False, error="Jobs are running"), 409
             ids = {i.lower() for i in body.get("ids") or []}
             rows = [r for r in res["rows"] if r["id"].lower() in ids] if ids else res["rows"]
-            rows = discover.to_vmrows(rows, only_impacted=not ids)
+            rows = discover.to_vmrows(rows, only_impacted=bool(body.get("only_impacted", not ids)))
             # keep keys unique / stable across reloads
             for i, r in enumerate(rows, start=1):
                 r.key = f"d{i}"
             if not rows:
-                return jsonify(ok=False, error="No impacted (non-VMSS) VM to load"), 400
+                return jsonify(ok=False, error="No (non-VMSS) VM to load" + (" - none is impacted" if body.get("only_impacted", not ids) else "")), 400
             S.rows = {r.key: r.to_dict() for r in rows}
             S.order = [r.key for r in rows]
             S.assess, S.runs, S.filename = {}, {}, "tenant discovery"
