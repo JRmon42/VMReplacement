@@ -29,6 +29,8 @@
   nav.tabs button.active { background: var(--accent); border-color: var(--accent); color: #fff; }
   nav.tabs .cnt { display: inline-block; min-width: 18px; padding: 0 6px; margin-left: 4px; border-radius: 9px; background: rgba(255,255,255,.18); font-size: 11px; }
   .topright { margin-left: auto; display: flex; align-items: center; gap: 14px; }
+  #modeBanner { margin: 0 0 14px; padding: 9px 16px; font-weight: 600; font-size: 13px; border-radius: 10px; color: #fff; }
+  #modeBanner.offline { background: #5b2fa0; } #modeBanner.dry { background: #a8650f; } #modeBanner.live { background: #b3202f; }
   #hdrStatus { color: var(--warn); font-size: 12px; text-align: right; line-height: 1.35; }
   #hdrReload { background: var(--panel2); border: 1px solid var(--border); color: var(--text); border-radius: 8px; padding: 8px 16px; font-weight: 600; }
   /* panels */
@@ -141,6 +143,7 @@
 </header>
 
 <main>
+<div id="modeBanner"></div>
 {{ banner|safe }}
 
 <section data-tab="settings">
@@ -463,7 +466,9 @@ function render() {
         <div class="small">${powerBadge((a && a.power_state) || r.power || (dr && dr.power))}${dr && dr.zone ? ' <span class="muted">zone ' + esc(dr.zone) + "</span>" : ""}${dr && dr.avset ? ' <span class="muted">avset ' + esc(dr.avset) + "</span>" : ""}</div>${r.note ? `<div class="small act">${esc(r.note)}</div>` : ""}</td>
       <td>${esc(dr ? dr.subscription : r.subscription)}<div class="small muted">${esc(r.resource_group)}</div></td>
       <td>${esc((dr && dr.location) || r.location || "-")}</td>
-      <td>${esc(r.size)}<div class="small muted">${esc(r.size_desc)}</div>${dr ? discCurrent(dr) : ""}</td>
+      <td>${esc(r.size)}<div class="small muted">${esc(r.size_desc)}</div>${(() => { const live = ((a && a.current_size) || "").replace("Standard_", "");
+          return live && live.toLowerCase() !== String(r.size || "").replace("Standard_", "").toLowerCase()
+            ? `<div class="small act">Azure now: <b>${esc(live)}</b></div>` : ""; })()}${dr ? discCurrent(dr) : ""}</td>
       <td style="max-width:260px">${price}${eol ? `<div style="margin-top:3px">${eol}</div>` : ""}</td>
       <td class="small">CPU ${r.cpu_peak ?? "-"}%<br>Mem ${r.mem_peak ?? "-"}%</td>
       <td><select data-tgt="${r.key}">${opts.join("")}</select></td>
@@ -554,7 +559,13 @@ function renderConsole(jobs) {
     .filter(Boolean).join(" &middot; ") : "";
 }
 function headerStatus(s) {
-  const st = s.settings || {};
+  const st = s.settings || {}, mb = $("modeBanner");
+  if (st.mode !== "live") { mb.className = "offline";
+    mb.textContent = "Current mode: OFFLINE PREVIEW - spreadsheet only, no Azure call. Assess results are provisional and Migrate is disabled. Select 'Live' in Settings."; }
+  else if (st.dry_run) { mb.className = "dry";
+    mb.textContent = "Current mode: LIVE - DRY-RUN - Azure is read, but no change is made (commands are only logged). Untick DRY-RUN in Settings to migrate for real."; }
+  else { mb.className = "live";
+    mb.textContent = "Current mode: LIVE - CHANGES ARE APPLIED TO AZURE (tenant " + (st.tenant || "?") + ")."; }
   $("hdrStatus").innerHTML = `Mode: <b>${st.mode === "live" ? "Live (Azure CLI)" : "Offline preview"}</b>${st.dry_run ? " &middot; DRY-RUN" : ' &middot; <span class="err">LIVE CHANGES</span>'}<br>` +
     `<span class="muted">${st.tenant ? "tenant " + esc(st.tenant) : "default az login tenant"}${s.filename ? " &middot; " + esc(s.filename) : ""}</span>`;
   $("vmCnt").textContent = (s.rows || []).length;

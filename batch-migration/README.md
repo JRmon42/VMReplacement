@@ -24,6 +24,14 @@ The toolkit was written to support the STMicroelectronics / Capgemini migration 
 | 2026-12-03 | `61a7ce2` | `az` calls retried on transient network errors (DNS, reset, timeout); a change is retried only if it never reached Azure. Clearer message when a run failed before any change |
 | 2026-12-04 | `abfd46a` | Already migrated VMs reported `OUT_OF_SCOPE` (spreadsheet still lists the old size) and the live size shown; Bsv2 recognised as current generation; the old *System Reserved* partition no longer takes the letter D: after MBR2GPT; failed runs that changed nothing are no longer shown after a restart |
 | 2026-12-04 | `c1ca080` | Offline preview: when the OS cannot be guessed from the VM name, no misleading "Linux" message and no plain-resize GO |
+| 2026-12-03 | `49ded79` | Read-only **tenant discovery**: subscriptions → every VM, Feb-2027 price impact (regional increase / v1-v2 legacy), proposed v6/v7 targets (v5 fallback), NICs, managed disks and their migration effort |
+| 2026-12-07 | `ddaa967` | **PDF assessment report** with charts (web export link, CLI, standalone script) |
+| 2026-12-07 | `90d9b3b` | Feb-2027 price impact in every assessment (current size and chosen target) |
+| 2026-12-08 | `5e12676` | Announced **end-of-life** dates of the VM size series (assessment, discovery, CSV, PDF), link to the Microsoft Learn retirement list |
+| 2026-12-08 | `0ec3f7f`, `86f66ef` | Discovery results listed in the VMs table (per-row NIC / disk / target details), Region and Price impact / end-of-life columns |
+| 2026-12-08 | `5b7053d`, `e8bc323`, `312f680` | Dark tabbed dashboard, GitHub commit hash and date in the header, jobs / log console docked at the bottom of every tab |
+| 2026-12-08 | `6db1200` | Targets also proposed for VMs with a known end of life (*VMs to modernize*); VM power state (Running / Deallocated / Stopped…) in the table, summary, CSV, CLI and PDF; tab renamed *Discover spreadsheet* |
+| 2026-12-08 | `8bf6c33` | VM table filters (impact, region, power state, assessment); the PDF shows the disk effort only for assessed VMs |
 
 ## What it does
 
@@ -243,7 +251,6 @@ The Discover tenant tab shows the counts: VMs to modernize, price impacted, end 
 
 **Filters** (chips under the VMs toolbar, with counts) show or hide VMs by **impact** (€ regional increase, € legacy v1/v2, end of life known, not impacted), **region**, **power state** and **assessment** status. Click a chip to hide / show that category, double-click to show only it, **show all** to reset. A VM is shown when, in every group, at least one of its values is visible. For example, a legacy VM with an end of life stays visible while either chip is on. The choice is kept in the browser; **Select all** only selects the visible VMs.
 
-## Usage: web interface
 ## How to use: web interface
 
 ```powershell
@@ -254,7 +261,7 @@ python webapp.py --port 5000 --workdir vmmig-runs
 The page is a dark dashboard with tabs: **Settings**, **Discover tenant**, **Discover spreadsheet** and **VMs** (with a VM count). A **console** docked at the bottom of the page shows the jobs and their log (newest first) from every tab, with a running / done / error summary. Drag its top edge to resize it, or click **Hide / Show** to collapse it to its title bar; the size and state are remembered. The header shows the current mode, DRY-RUN, the tenant and the loaded file, plus a **Reload** button. Under the title, the header shows the **GitHub commit** (short hash, linked to the commit on GitHub) and its **commit date**, so you can check which version is running. In a git clone it comes from `git log` (`+ local changes` when files were modified). In a GitHub **Download ZIP** it comes from `vmmig/_version.txt`, which GitHub fills in when it builds the ZIP (the `export-subst` setting in `.gitattributes`). Otherwise it shows `commit unknown`. Restart the web server after updating the code. The active tab is remembered, and each tab has its own URL (`#settings`, `#discover`, `#sheet`, `#vms`; `#log` opens the console). After an upload or a discovery scan the page switches to the VMs tab.
 
 1. Acknowledge the red warning by typing the confirmation sentence.
-2. **Settings**: offline preview, or live mode (tenant and subscription mapping). Live mode starts in **dry-run**.
+2. **Settings**: offline preview, or live mode (tenant and subscription mapping). Live mode starts in **dry-run**. The app always starts in **offline preview**, so apply the settings again after each restart. A coloured banner under the title shows the current mode: purple = offline preview, orange = live dry-run, red = live with changes applied. In offline preview every result is provisional: the spreadsheet has no OS column, so the OS type is guessed from the VM name (ST convention `azu?w…` / `azu?l…`). If it can't be guessed, the result stays `INCOMPLETE` until you run a live assessment.
 3. **Discover** the tenant (Discover tenant tab, see above; the VMs land in the VMs tab), **or upload** the spreadsheet (or any spreadsheet in the same format, or a CSV of resource IDs).
 4. The table lists every VM. You can select VMs one by one or **all in one click**. It has a **Region** column and a **Price impact (Feb 2027) / end of life** column for every VM (scanned or from the spreadsheet; without a region in the spreadsheet the regional increase shows as not evaluated until the VM is assessed).
 5. **Choose the target size** among the candidates from the spreadsheet. The *Assess* button stays greyed out until a target is selected.
@@ -268,7 +275,7 @@ Live end-to-end validation was run on 2 December 2026 through the **web interfac
 
 | Test | Result |
 |---|---|
-| 35 offline unit tests (`python -m unittest discover -s tests`), including discovery (price-impact rules, target sizing, disk effort, Resource Graph join, web endpoints) and the PDF report (generator + `/api/report.pdf`) | ✅ pass |
+| 43 offline unit tests (`python -m unittest discover -s tests`), including discovery (price-impact rules, target sizing, disk effort, Resource Graph join, web endpoints) and the PDF report (generator + `/api/report.pdf`) | ✅ pass |
 | Live **read-only** tenant discovery (3 subscriptions, CLI and web API, with and without the SKU availability check, xlsx / csv / json output) | ✅ |
 | Web guards: red warning, token (403), acknowledgement (409), wrong phrase, wrong tenant / login tenant (400), file-type check, Assess disabled without a target, Migrate refused when not GO / target changed / wrong confirmation / previous run failed | ✅ |
 | Live assessment of the 20 VMs (Azure side + Run Command in the guest), about 8 min with 4 workers | ✅ 9 GO, 11 NOT_FEASIBLE with reason and alternative (AMD v6 sizes not offered in denmarkeast → Intel v6 twin; WS2016 → v5) |

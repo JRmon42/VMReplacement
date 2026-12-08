@@ -230,7 +230,7 @@ class TestRules(unittest.TestCase):
         # live: spreadsheet says B1ms but the VM already runs its v5 fallback
         a = self.d(facts(size="Standard_D2lds_v5", guest=WIN_OK), "Standard_D2als_v6", {"size": "Standard_B1ms"})
         self.assertEqual(a["status"], rules.OUT_OF_SCOPE)
-        self.assertIn("B1ms", a["info"][-1]["message"])
+        self.assertTrue(any("B1ms" in i["message"] for i in a["info"]))  # price / EOL info lines follow it
         self.assertEqual(self.d(facts(size="Standard_B2s_v2"), "Standard_D4als_v6", {"size": "B2ms"})["status"], rules.OUT_OF_SCOPE)
         # loaded from a resource-ID CSV (no spreadsheet size): a v5 -> v6 move stays allowed
         self.assertNotEqual(self.d(facts(size="Standard_D2s_v5", guest=WIN_OK), "Standard_D2s_v6")["status"], rules.OUT_OF_SCOPE)
