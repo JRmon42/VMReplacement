@@ -706,6 +706,9 @@ class AzRetryTests(unittest.TestCase):
                 r = c.get("/api/prices?region=westeurope&currency=EUR&sizes=D4ds_v7", headers=H).json
                 self.assertEqual((r["ok"], r["prices"]["Standard_D4ds_v7"]["windows"]), (True, 0.3))
                 pg.assert_called_with("westeurope", ["Standard_D4ds_v7"], "EUR")
+                inc = c.get("/api/prices?region=westeurope&sizes=D4ds_v7,D2ads_v6,D2_v2", headers=H).json["increase_2027"]
+                self.assertEqual((inc["Standard_D4ds_v7"], inc["Standard_D2ads_v6"], inc["Standard_D2_v2"]),
+                                 ({"pct": None, "legacy": False}, {"pct": 9, "legacy": False}, {"pct": None, "legacy": True}))
             with mock.patch.object(st.prices, "get", side_effect=OSError("offline")):
                 self.assertEqual(c.get("/api/prices?region=westeurope&sizes=D4ds_v7", headers=H).status_code, 502)
             self.assertEqual(c.get("/api/prices?region=westeurope", headers=H).status_code, 400)

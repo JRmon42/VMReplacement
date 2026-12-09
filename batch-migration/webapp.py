@@ -346,8 +346,12 @@ def create_app(state: State | None = None, token: str | None = None) -> Flask:
             got = S.prices.get(region, want, currency)
         except Exception as e:  # noqa: BLE001 - network / API errors are shown in the UI
             return jsonify(ok=False, error=f"Azure Retail Prices API not reachable: {e}"), 502
+        inc = {}
+        for s in want:
+            im = discover.impact(s, region)
+            inc[s] = {"pct": im["regional_pct"], "legacy": discover.IMPACT_LEGACY in im["codes"]}
         return jsonify(ok=True, region=region, currency=currency.upper(), hours_per_month=pricing.HOURS_PER_MONTH,
-                       source=pricing.SOURCE, prices=got)
+                       source=pricing.SOURCE, prices=got, increase_2027=inc, effective_2027=discover.EFFECTIVE_2027)
 
     @app.get("/api/jobs")
     def jobs():

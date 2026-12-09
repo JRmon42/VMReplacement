@@ -488,7 +488,7 @@ function priceOf(region, os, size) {
   const p = PRICES[k]; if (!p) return "none";
   const win = String(os).toLowerCase() === "windows", h = win ? p.windows : p.linux;
   if (h == null) return "none";
-  return {h, m: h * 730, os: win ? "Windows" : "Linux", guessed: !os};
+  return {h, m: h * 730, os: win ? "Windows" : "Linux", guessed: !os, inc: p.inc || {}};
 }
 function priceTxt(region, os, size, ref) {
   const p = priceOf(region, os, size);
@@ -504,14 +504,29 @@ function priceTxt(region, os, size, ref) {
     cls = pct > 0 ? " up" : pct < 0 ? " down" : "";
     delta = ` (${pct > 0 ? "+" : ""}${pct}%)`;
   }
-  return `<span class="price${cls}" title="${esc(tip)}">${money(p.m, 0)}/mo${p.guessed ? "*" : ""}${delta}</span>`;
+  return `<span class="price${cls}" title="${esc(tip)}">${money(p.m, 0)}/mo${p.guessed ? "*" : ""}${delta}</span>${afterTxt(p, ref ? q : p)}`;
+}
+// Feb-2027 projection: the size's price after the increase, compared with the VM's actual cost today (base)
+function afterInfo(p, base) {
+  const inc = p.inc || {};
+  if (inc.legacy) return {txt: "legacy v1/v2 price update, % not published", tip: "the advisory gives no percentage for the legacy v1/v2 price update"};
+  const m = p.m * (1 + (inc.pct || 0) / 100);
+  const b = base && typeof base === "object" ? base.m : null;
+  const d = b ? Math.round(100 * (m - b) / b) : null;
+  return {m, d, txt: `${money(m, 0)}/mo` + (d === null ? "" : ` (${d > 0 ? "+" : ""}${d}%)`) + (inc.pct ? "" : ", no increase for this size"),
+          tip: (inc.pct ? `+${inc.pct}% regional increase from 2027-02-01` : "not impacted by the 2027-02-01 price changes") +
+               (d === null ? "" : "; % = compared with the VM's actual cost today")};
+}
+function afterTxt(p, base) {
+  const a = afterInfo(p, base);
+  return ` <span class="small ${a.d > 0 ? "act" : a.d < 0 ? "ok" : "muted"}" title="${esc(a.tip)}">- after price increase: ${esc(a.txt)}</span>`;
 }
 function priceLabel(region, os, size, ref) {  // plain text for <option>
   const p = priceOf(region, os, size);
   if (!p || typeof p !== "object") return "";
   const q = ref ? priceOf(region, os, ref) : null;
   const d = q && typeof q === "object" && fullSize(ref).toLowerCase() !== fullSize(size).toLowerCase() ? Math.round(100 * (p.h - q.h) / q.h) : null;
-  return ` - ${money(p.m, 0)}/mo${d === null ? "" : ` (${d > 0 ? "+" : ""}${d}%)`}`;
+  return ` - ${money(p.m, 0)}/mo${d === null ? "" : ` (${d > 0 ? "+" : ""}${d}%)`} - after price increase: ${afterInfo(p, q && typeof q === "object" ? q : p).txt}`;
 }
 function ensurePrices(rows) {
   const need = {};
@@ -533,7 +548,8 @@ function ensurePrices(rows) {
       const chunk = list.slice(i, i + 60);
       api(`/api/prices?region=${encodeURIComponent(region)}&currency=${cur}&sizes=${encodeURIComponent(chunk.join(","))}`).then(res => {
         chunk.forEach(s => PRICE_PENDING.delete(`${cur}|${region}|${s.toLowerCase()}`));
-        if (res.ok) { for (const s of chunk) PRICES[`${cur}|${region}|${s.toLowerCase()}`] = res.prices[s] || null; $("priceMsg").textContent = ""; }
+        if (res.ok) { for (const s of chunk) PRICES[`${cur}|${region}|${s.toLowerCase()}`] = res.prices[s] ? {...res.prices[s], inc: (res.increase_2027 || {})[s]} : null;
+                      $("priceMsg").textContent = ""; }
         else { PRICE_ERR[`${cur}|${region}`] = res.error || "error"; $("priceMsg").innerHTML = `<span class="act">${esc(res.error || "price lookup failed")}</span>`; }
         clearTimeout(ensurePrices.t); ensurePrices.t = setTimeout(render, 50);
       });
