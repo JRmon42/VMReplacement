@@ -112,6 +112,8 @@
   #vmTable > tbody > tr > td { overflow-wrap: anywhere; }
   #vmTable th { white-space: normal; }
   #vmTable select[data-tgt] { width: 100%; max-width: none; }
+  .price { color: #9fd3a8; white-space: nowrap; }
+  .price.up { color: var(--warn); } .price.down { color: var(--ok); }
   .curcell { cursor: pointer; border-radius: 6px; margin: -3px; padding: 3px; }
   .curcell:hover { background: #1b2a48; outline: 1px solid #2f4470; }
   #vmPop { position: fixed; inset: 0; background: rgba(3,7,15,.75); display: none; align-items: flex-start; justify-content: center; z-index: 30; overflow: auto; padding: 40px 16px; }
@@ -232,6 +234,9 @@
     <button id="migrateSel" class="danger" disabled>Migrate selected (GO only)</button>
     <a id="reportLink" href="#" style="margin-left:auto">Download report (CSV)</a>
   </div>
+  <div class="small muted" style="margin-top:8px">PAYG prices: <select id="priceCur" style="padding:2px 6px;font-size:12px"></select>
+    public list price, pay-as-you-go, in the VM region (<a href="https://learn.microsoft.com/rest/api/cost-management/retail-prices/azure-retail-prices" target="_blank" rel="noopener">Azure Retail Prices API</a>);
+    no discount, reservation, savings plan or Azure Hybrid Benefit; month = 730 h. <span id="priceMsg"></span></div>
   <div id="vmFilters" title="Click a chip to show / hide the VMs of that category (double-click: show only that one)"></div>
   <div id="globalMsg" class="err"></div>
   <div class="tablewrap"><table id="vmTable">
@@ -458,6 +463,84 @@ function powerBadge(p) {
     "power state not known yet: discover the tenant or assess the VM in live mode"];
   return `<span class="badge ${cls}" title="${esc(tip)}">${esc(label)}</span>`;
 }
+// ------------------------------------------------------------------ PAYG prices (Azure Retail Prices API via /api/prices)
+const CURRENCIES = ["EUR", "USD", "GBP", "CHF", "SEK", "NOK", "DKK", "JPY", "AUD", "CAD", "INR", "BRL"];
+let CUR = (() => { try { return localStorage.getItem("vmmigCurrency") || "EUR"; } catch (e) { return "EUR"; } })();
+const PRICES = {}, PRICE_PENDING = new Set(), PRICE_ERR = {};
+$("priceCur").innerHTML = CURRENCIES.map(c => `<option ${c === CUR ? "selected" : ""}>${c}</option>`).join("");
+$("priceCur").onchange = () => { CUR = $("priceCur").value; try { localStorage.setItem("vmmigCurrency", CUR); } catch (e) {} render(); };
+const fullSize = s => !s ? "" : (/^(standard|basic)_/i.test(s) ? s : "Standard_" + s);
+const pkey = (region, size) => `${CUR}|${String(region || "").toLowerCase()}|${fullSize(size).toLowerCase()}`;
+function rowRegion(r) { const dr = discRow(r); return (dr && dr.location) || r.location || ""; }
+function rowOs(r) {
+  const dr = discRow(r), a = r.assessment, w = a && a.os ? a.os.windows : null;
+  return (dr && dr.os_type) || r.os_type || (w === true ? "Windows" : w === false ? "Linux" : "");
+}
+function money(v, d) {
+  try { return new Intl.NumberFormat(undefined, {style: "currency", currency: CUR, maximumFractionDigits: d, minimumFractionDigits: d}).format(v); }
+  catch (e) { return v.toFixed(d) + " " + CUR; }
+}
+// {h, m, os, guessed} | "pending" | "none" (no PAYG price in the region) | "error" | null (no region / size)
+function priceOf(region, os, size) {
+  if (!region || !size) return null;
+  const k = pkey(region, size);
+  if (!(k in PRICES)) return PRICE_ERR[`${CUR}|${region.toLowerCase()}`] ? "error" : "pending";
+  const p = PRICES[k]; if (!p) return "none";
+  const win = String(os).toLowerCase() === "windows", h = win ? p.windows : p.linux;
+  if (h == null) return "none";
+  return {h, m: h * 730, os: win ? "Windows" : "Linux", guessed: !os};
+}
+function priceTxt(region, os, size, ref) {
+  const p = priceOf(region, os, size);
+  if (p === null) return "";
+  if (p === "pending") return `<span class="muted">price&hellip;</span>`;
+  if (p === "error") return `<span class="muted" title="${esc(PRICE_ERR[`${CUR}|${region.toLowerCase()}`])}">price n/a</span>`;
+  if (p === "none") return `<span class="muted" title="no pay-as-you-go price for this size in ${esc(region)}">no PAYG price</span>`;
+  const tip = `PAYG list price in ${region}, ${p.os}${p.guessed ? " rate (OS unknown)" : ""}: ${money(p.h, 4)}/h`;
+  let delta = "", cls = "";
+  const q = ref ? priceOf(region, os, ref) : null;
+  if (q && typeof q === "object" && fullSize(ref).toLowerCase() !== fullSize(size).toLowerCase()) {
+    const pct = Math.round(100 * (p.h - q.h) / q.h);
+    cls = pct > 0 ? " up" : pct < 0 ? " down" : "";
+    delta = ` (${pct > 0 ? "+" : ""}${pct}%)`;
+  }
+  return `<span class="price${cls}" title="${esc(tip)}">${money(p.m, 0)}/mo${p.guessed ? "*" : ""}${delta}</span>`;
+}
+function priceLabel(region, os, size, ref) {  // plain text for <option>
+  const p = priceOf(region, os, size);
+  if (!p || typeof p !== "object") return "";
+  const q = ref ? priceOf(region, os, ref) : null;
+  const d = q && typeof q === "object" && fullSize(ref).toLowerCase() !== fullSize(size).toLowerCase() ? Math.round(100 * (p.h - q.h) / q.h) : null;
+  return ` - ${money(p.m, 0)}/mo${d === null ? "" : ` (${d > 0 ? "+" : ""}${d}%)`}`;
+}
+function ensurePrices(rows) {
+  const need = {};
+  for (const r of rows) {
+    const region = rowRegion(r); if (!region) continue;
+    const dr = discRow(r), a = r.assessment;
+    const sz = [r.size, a && a.current_size, a && a.target, a && a.alternative, chosen[r.key]].concat(r.candidates.map(c => c.size), dr ? dr.targets.map(c => c.size) : []);
+    for (const s of sz) {
+      if (!s || s === "?") continue;
+      const k = pkey(region, s), rk = `${CUR}|${region.toLowerCase()}`;
+      if (k in PRICES || PRICE_PENDING.has(k) || PRICE_ERR[rk]) continue;
+      (need[region.toLowerCase()] = need[region.toLowerCase()] || new Set()).add(fullSize(s));
+    }
+  }
+  for (const [region, set] of Object.entries(need)) {
+    const list = [...set], cur = CUR;
+    list.forEach(s => PRICE_PENDING.add(pkey(region, s)));
+    for (let i = 0; i < list.length; i += 60) {
+      const chunk = list.slice(i, i + 60);
+      api(`/api/prices?region=${encodeURIComponent(region)}&currency=${cur}&sizes=${encodeURIComponent(chunk.join(","))}`).then(res => {
+        chunk.forEach(s => PRICE_PENDING.delete(`${cur}|${region}|${s.toLowerCase()}`));
+        if (res.ok) { for (const s of chunk) PRICES[`${cur}|${region}|${s.toLowerCase()}`] = res.prices[s] || null; $("priceMsg").textContent = ""; }
+        else { PRICE_ERR[`${cur}|${region}`] = res.error || "error"; $("priceMsg").innerHTML = `<span class="act">${esc(res.error || "price lookup failed")}</span>`; }
+        clearTimeout(ensurePrices.t); ensurePrices.t = setTimeout(render, 50);
+      });
+    }
+  }
+}
+
 const EOL_URL = "https://learn.microsoft.com/azure/virtual-machines/sizes/lifecycle/retirements-and-capacity-restrictions";
 
 function render() {
@@ -466,8 +549,9 @@ function render() {
   $("pdfBox").style.display = STATE.rows.some(r => r.assessment && r.assessment.status) ? "" : "none";
   for (const r of rows) {
     const a = r.assessment, run = r.run, t = chosen[r.key] || "";
+    const reg = rowRegion(r), os = rowOs(r), curSz = (a && a.current_size) || r.size;
     const opts = [`<option value="">-- select target --</option>`].concat(r.candidates.map(c =>
-      `<option value="${esc(c.size)}" ${c.size === t ? "selected" : ""}>${esc(c.short)} (${esc(c.labels.join(", "))}) - ${esc(c.desc)}</option>`));
+      `<option value="${esc(c.size)}" ${c.size === t ? "selected" : ""}>${esc(c.short)} (${esc(c.labels.join(", "))}) - ${esc(c.desc)}${esc(priceLabel(reg, os, c.size, curSz))}</option>`));
     if (t && !r.candidates.some(c => c.size === t)) opts.push(`<option value="${esc(t)}" selected>${esc(t.replace("Standard_", ""))} (custom)</option>`);
     opts.push(`<option value="__custom">other size...</option>`);
     const fresh = a && a.target === t;
@@ -487,10 +571,10 @@ function render() {
       <td>${esc((dr && dr.location) || r.location || "-")}</td>
       <td><div class="curcell" data-vmpop="${esc(r.key)}" title="click for the VM details">${esc(r.size)}<div class="small muted">${esc(r.size_desc)}</div>${(() => { const live = ((a && a.current_size) || "").replace("Standard_", "");
           return live && live.toLowerCase() !== String(r.size || "").replace("Standard_", "").toLowerCase()
-            ? `<div class="small act">Azure now: <b>${esc(live)}</b></div>` : ""; })()}${dr ? discCurrent(dr) : ""}</div></td>
+            ? `<div class="small act">Azure now: <b>${esc(live)}</b></div>` : ""; })()}${dr ? discCurrent(dr) : ""}<div class="small">PAYG ${priceTxt(reg, os, curSz) || '<span class="muted">-</span>'}</div></div></td>
       <td>${price}${eol ? `<div style="margin-top:3px">${eol}</div>` : ""}</td>
       <td class="small">${peaks(r)}</td>
-      <td><select data-tgt="${r.key}">${opts.join("")}</select></td>
+      <td><select data-tgt="${r.key}">${opts.join("")}</select>${t ? `<div class="small" style="margin-top:4px">${priceTxt(reg, os, t, curSz)}</div>` : ""}</td>
       <td>${status}${run && run.status !== "done" ? `<div class="small">migration: <b>${esc(run.status)}</b></div>` : ""}</td>
       <td><button data-assess="${r.key}" ${t && !r.busy ? "" : "disabled"} title="${t ? "" : "select a target size first"}">Assess</button>
           <button data-migrate="${r.key}" ${canMig ? "" : "disabled"} title="enabled after a GO assessment for this target (live mode)">Migrate</button>
@@ -512,6 +596,7 @@ function render() {
   $("assessSel").disabled = !sel.some(k => chosen[k]);
   $("migrateSel").disabled = !(goKeys(sel).length && $("mode").value === "live");
   $("bulkLabel").innerHTML = STATE.labels.map(l => `<option>${esc(l)}</option>`).join("");
+  ensurePrices(rows);
 }
 
 $("rows").addEventListener("change", e => {
@@ -563,6 +648,7 @@ function vmPop(key) {
       (a && a.current_size && a.current_size.replace("Standard_", "").toLowerCase() !== String(r.size || "").replace("Standard_", "").toLowerCase() ? ` <span class="act">Azure now: ${esc(a.current_size.replace("Standard_", ""))}</span>` : ""))}
     ${dr ? kv("Series / OS", `${esc(dr.series || "")} - ${esc(dr.os_type || "")} ${esc(dr.os || "")}`) + kv("Gen / controller / security", `${esc(dr.hyperv_gen)} / ${esc(dr.controller)} / ${esc(dr.security_type)}`) : ""}
     ${kv("Zone", esc(dr && dr.zone))}${kv("Availability set", esc(dr && dr.avset))}${kv("Application", esc(r.app))}${kv("Temp disk", esc(r.temp_disk))}
+    ${kv("PAYG price (current size)", priceTxt(rowRegion(r), rowOs(r), (a && a.current_size) || r.size) + (rowOs(r) ? "" : ' <span class="small muted">* OS unknown: Linux rate</span>'))}
     ${kv("Load (peaks)", peaks(r))}${kv("Note", esc(r.note))}${kv("Resource id", `<span class="small">${esc(r.resource_id)}</span>`)}</div>
     <h4>Price impact / end of life</h4>${pi ? priceBadges(pi) + `<div class="small">${esc(pi.summary)}</div>` : '<span class="muted">-</span>'}
     ${eolCur && eolCur.date ? `<div style="margin-top:4px">${eolBadge(eolCur)} <span class="small">${esc(eolCur.summary || "")}</span></div>` : ""}`;
@@ -572,7 +658,7 @@ function vmPop(key) {
   if (run) h += `<h4>Migration</h4><div>${run.status === "done" ? '<span class="badge DONE">DONE</span>' : "<b>" + esc(run.status) + "</b>"} to ${esc((run.target || "").replace("Standard_", ""))}
       ${run.error ? '<span class="why">' + esc(run.error) + "</span>" : ""}</div><div class="small muted">${esc(run.rollback_hint || "")} Folder: ${esc(run.dir || "")}</div>`;
   h += `<h4>NICs, disks and proposed targets</h4>` + (dr ? discDetail(dr) : `<span class="muted">Discover the tenant (Discover tenant tab) to list the NICs and the disks.</span>`);
-  if (r.candidates && r.candidates.length) h += `<h4>Spreadsheet candidates</h4><ul class="small">${r.candidates.map(c => `<li>${esc(c.short)} (${esc(c.labels.join(", "))}) - ${esc(c.desc)}</li>`).join("")}</ul>`;
+  if (r.candidates && r.candidates.length) h += `<h4>Spreadsheet candidates</h4><ul class="small">${r.candidates.map(c => `<li>${esc(c.short)} (${esc(c.labels.join(", "))}) - ${esc(c.desc)} ${priceTxt(rowRegion(r), rowOs(r), c.size, (a && a.current_size) || r.size)}</li>`).join("")}</ul>`;
   $("vmPopBox").innerHTML = h; $("vmPop").classList.add("open");
   $("vmPopX").onclick = vmPopClose;
 }
@@ -690,9 +776,9 @@ function discDetail(r) {
       <td>${esc(d.size_gb ?? "?")} GiB</td><td class="small">${d.iops ? esc(d.iops) + " IOPS / " + esc(d.mbps) + " MB/s" : ""}</td><td>${esc(d.caching || "")}</td>
       <td class="small">${esc(d.hyperv_gen || "")} ${esc(d.controllers || "")}${d.max_shares > 1 ? " - shared x" + esc(d.max_shares) : ""}${d.ade ? " - ADE" : ""}</td>
       <td>${effBadge(d.effort)}</td><td class="small">${d.reasons.map(esc).join("<br>")}</td></tr>`).join("") + "</table>";
-  const tgl = r.targets.map(c => `<li>${esc(c.short)} - ${esc(c.label)}${c.desc ? " <span class='muted'>(" + esc(c.desc) + ")</span>" : ""}${c.available === false ? " <span class='err'>not available: " + esc(c.restriction || "") + "</span>" : c.available ? " <span class='ok'>available</span>" : ""}</li>`).join("");
+  const tgl = r.targets.map(c => `<li>${esc(c.short)} - ${esc(c.label)}${c.desc ? " <span class='muted'>(" + esc(c.desc) + ")</span>" : ""} ${priceTxt(r.location, r.os_type, c.size, r.size)}${c.available === false ? " <span class='err'>not available: " + esc(c.restriction || "") + "</span>" : c.available ? " <span class='ok'>available</span>" : ""}</li>`).join("");
   return `<div style="margin-bottom:6px"><b>Price impact:</b> <span class="small">${esc(r.impact.summary)}</span>${r.eol ? `<br><b>End of life:</b> <span class="small">${esc(r.eol.summary)}</span>` : ""}
-    <br><b>Power state:</b> ${powerBadge(r.power)}
+    <br><b>Power state:</b> ${powerBadge(r.power)} &nbsp; <b>PAYG price now:</b> ${priceTxt(r.location, r.os_type, r.size) || "-"}
     <br><b>Proposed targets</b>${r.modernize && !r.impacted ? ' <span class="small muted">(end of life announced: modernize before it)</span>' : ""}<ul class="small">${tgl || `<li>${r.targets_note ? `<span class="act">${esc(r.targets_note)}</span>` : "-"}</li>`}</ul><b>NICs</b><ul>${nics || "<li>-</li>"}</ul><b>Disks</b>${disks}</div>`;
 }
 function renderDiscovery() {

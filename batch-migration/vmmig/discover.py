@@ -592,7 +592,7 @@ def to_vmrows(rows: list[dict], only_impacted: bool = True):
         cs = sizes.get(r["size"])
         vr = VmRow(key=f"d{i}", name=r["name"], resource_group=r["resource_group"], subscription=r["subscription_id"],
                    app=r.get("app") or "", size=sizes.norm(r["size"]), original_size=sizes.norm(r["size"]),
-                   location=r["location"], resource_id=r["id"], power=r.get("power") or "",
+                   location=r["location"], resource_id=r["id"], power=r.get("power") or "", os_type=r.get("os_type") or "",
                    temp_disk=("Yes - %dGB" % cs.temp_gb if cs and cs.temp_gb else ("No" if cs else "")),
                    candidates=[{"size": c["size"], "labels": [c["label"]]} for c in r["targets"]])
         out.append(vr)

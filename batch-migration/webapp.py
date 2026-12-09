@@ -22,7 +22,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from flask import Flask, abort, jsonify, render_template, request  # noqa: E402
 
-from vmmig import discover, rules, sizes, spreadsheet, version, warning  # noqa: E402
+from vmmig import discover, pricing, rules, sizes, spreadsheet, version, warning  # noqa: E402
 from vmmig.azcli import Az  # noqa: E402
 from vmmig.service import Context  # noqa: E402
 
@@ -43,6 +43,7 @@ class State:
         self.settings = {"mode": "offline", "tenant": "", "dry_run": True, "workdir": "vmmig-runs",
                          "snapshot_rg": "", "snapshot_sku": "Standard_LRS", "restore_point": False, "sub_map": ""}
         self.ctx = None
+        self.prices = pricing.Prices()
         self.discovery = None  # {"job", "status", "subscriptions", "result"} of the last tenant scan
         self.pool_assess = ThreadPoolExecutor(max_workers=4, thread_name_prefix="assess")
         self.pool_migrate = ThreadPoolExecutor(max_workers=2, thread_name_prefix="migrate")
@@ -137,7 +138,7 @@ def create_app(state: State | None = None, token: str | None = None) -> Flask:
             cands.append({"size": c["size"], "short": sizes.short(c["size"]), "labels": c["labels"],
                           "desc": f"{s.vcpu} vCPU / {s.mem_gb:g} GiB / temp {s.temp_gb or 0} GiB / {sizes.generation_label(c['size'])}" if s else ""})
         return {**{x: r.get(x) for x in ("key", "name", "subscription", "resource_group", "app", "cpu_peak", "mem_peak",
-                                         "migration_status", "temp_disk", "location", "resource_id", "note", "power")},
+                                         "migration_status", "temp_disk", "location", "resource_id", "note", "power", "os_type")},
                 "size": sizes.short(r["size"] or "?"),
                 "size_desc": f"{cs.vcpu} vCPU / {cs.mem_gb:g} GiB / temp {cs.temp_gb or 0} GiB" if cs else "",
                 "price_impact": discover.price_impact(r["size"], None, r.get("location")) if r.get("size") else None,
@@ -331,6 +332,22 @@ def create_app(state: State | None = None, token: str | None = None) -> Flask:
                 S.runs[k] = {**(S.runs.get(k) or {}), **st}
             return {"status": st.get("status")}
         return jsonify(ok=True, jobs=[new_job("rollback", k, fn)])
+
+    @app.get("/api/prices")
+    def get_prices():
+        """PAYG list prices of sizes in one region (public Azure Retail Prices API, cached 24 h)."""
+        guard()
+        region = request.args.get("region", "")
+        currency = request.args.get("currency", "EUR")
+        want = [sizes.norm(x) for x in request.args.get("sizes", "").split(",") if x.strip()][:60]
+        if not region or not want:
+            return jsonify(ok=False, error="region and sizes are required"), 400
+        try:
+            got = S.prices.get(region, want, currency)
+        except Exception as e:  # noqa: BLE001 - network / API errors are shown in the UI
+            return jsonify(ok=False, error=f"Azure Retail Prices API not reachable: {e}"), 502
+        return jsonify(ok=True, region=region, currency=currency.upper(), hours_per_month=pricing.HOURS_PER_MONTH,
+                       source=pricing.SOURCE, prices=got)
 
     @app.get("/api/jobs")
     def jobs():

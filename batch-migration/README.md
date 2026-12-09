@@ -32,7 +32,7 @@ The toolkit was written to support the STMicroelectronics / Capgemini migration 
 | 2026-12-08 | `5b7053d`, `e8bc323`, `312f680` | Dark tabbed dashboard, GitHub commit hash and date in the header, jobs / log console docked at the bottom of every tab |
 | 2026-12-08 | `6db1200` | Targets also proposed for VMs with a known end of life (*VMs to modernize*); VM power state (Running / Deallocated / Stopped…) in the table, summary, CSV, CLI and PDF; tab renamed *Discover spreadsheet* |
 | 2026-12-08 | `8bf6c33` | VM table filters (impact, region, power state, assessment); the PDF shows the disk effort only for assessed VMs |
-| 2026-12-08 | see git log | **DONE** status after a completed migration; aligned column widths; compact *Current* column with a VM details popup; **Peaks** read from Azure Monitor (30 days) during the assessment, or the reason why not |
+| 2026-12-08 | see git log | **DONE** status after a completed migration; aligned column widths; PAYG price (region + OS) of the current size and of the proposed targets; compact *Current* column with a VM details popup; **Peaks** read from Azure Monitor (30 days) during the assessment, or the reason why not |
 
 ## What it does
 
@@ -252,6 +252,8 @@ The Discover tenant tab shows the counts: VMs to modernize, price impacted, end 
 
 **Filters** (chips under the VMs toolbar, with counts) show or hide VMs by **impact** (€ regional increase, € legacy v1/v2, end of life known, not impacted), **region**, **power state** and **assessment** status. Click a chip to hide / show that category, double-click to show only it, **show all** to reset. A VM is shown when, in every group, at least one of its values is visible. For example, a legacy VM with an end of life stays visible while either chip is on. The choice is kept in the browser; **Select all** only selects the visible VMs.
 
+**PAYG prices**: the VMs table shows the pay-as-you-go list price of the current size (*Current* column) and of every proposed target (target drop-down, the line under it for the selected target, the ▸ details and the VM popup), **in the VM region** and for its OS (Windows or Linux rate; `*` = OS unknown, Linux rate), per month (730 h, hourly price in the tooltip) with the difference against the current size in %. Prices come from the public [Azure Retail Prices API](https://learn.microsoft.com/rest/api/cost-management/retail-prices/azure-retail-prices) (no sign-in, also in offline preview; needs internet access), are cached 24 h by the web server, and are list prices: no discount, reservation, savings plan or Azure Hybrid Benefit, and today's price (the Feb-2027 increase is shown by the price-impact badges). The currency (EUR by default) is selected above the filters.
+
 **Status** shows the assessment verdict, then **DONE** (green, "migrated to <size>") once the migration of the VM completed; the Assessment filter has a matching *done* chip.
 
 **Peaks** (CPU / memory load): the live assessment reads the last **30 days** of Azure Monitor platform metrics (`Percentage CPU`, `Available Memory Bytes`, hourly grain). The column shows the **highest hourly average** (sustained load, the value to use for sizing); the tooltip adds the 1-minute maximum and the average. It shows **N/A** until the VM is assessed. After the assessment, when there is no Azure Monitor value, the spreadsheet value is shown (labelled *spreadsheet*), otherwise the **reason**: offline preview, no permission (needs **Monitoring Reader** or Reader on the VM), no data in 30 days (VM deallocated all along), memory metric not emitted for this VM / OS, or the Azure Monitor error.
@@ -280,7 +282,7 @@ Live end-to-end validation was run on 2 December 2026 through the **web interfac
 
 | Test | Result |
 |---|---|
-| 46 offline unit tests (`python -m unittest discover -s tests`), including discovery (price-impact rules, target sizing, disk effort, Resource Graph join, web endpoints) and the PDF report (generator + `/api/report.pdf`) | ✅ pass |
+| 48 offline unit tests (`python -m unittest discover -s tests`), including discovery (price-impact rules, target sizing, disk effort, Resource Graph join, web endpoints) and the PDF report (generator + `/api/report.pdf`) | ✅ pass |
 | Live **read-only** tenant discovery (3 subscriptions, CLI and web API, with and without the SKU availability check, xlsx / csv / json output) | ✅ |
 | Web guards: red warning, token (403), acknowledgement (409), wrong phrase, wrong tenant / login tenant (400), file-type check, Assess disabled without a target, Migrate refused when not GO / target changed / wrong confirmation / previous run failed | ✅ |
 | Live assessment of the 20 VMs (Azure side + Run Command in the guest), about 8 min with 4 workers | ✅ 9 GO, 11 NOT_FEASIBLE with reason and alternative (AMD v6 sizes not offered in denmarkeast → Intel v6 twin; WS2016 → v5) |

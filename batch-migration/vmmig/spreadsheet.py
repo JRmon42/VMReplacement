@@ -49,6 +49,7 @@ class VmRow:
     candidates: list = field(default_factory=list)  # [{"size": "Standard_..", "labels": [..]}]
     note: str = ""
     power: str = ""  # running / deallocated / stopped / ... (tenant discovery; refreshed by the assessment)
+    os_type: str = ""  # Windows / Linux when known (tenant discovery) - selects the PAYG price
 
     def to_dict(self):
         return asdict(self)

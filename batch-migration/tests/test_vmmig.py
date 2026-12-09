@@ -502,6 +502,37 @@ class TestLoadMetrics(unittest.TestCase):
         self.assertIn("offline", facts_offline(row)["load"]["reason"])
 
 
+class TestPricing(unittest.TestCase):
+    @staticmethod
+    def item(sku, price, prod="Virtual Machines Dasv6 Series", name="D2as v6", eff="2024-09-01T00:00:00Z"):
+        return {"armSkuName": sku, "skuName": name, "productName": prod, "retailPrice": price, "type": "Consumption",
+                "unitOfMeasure": "1 Hour", "effectiveStartDate": eff}
+
+    def test_pick_payg_linux_windows_latest(self):
+        from vmmig.pricing import pick
+        items = [self.item("Standard_D2as_v6", 0.11), self.item("Standard_D2as_v6", 0.20, prod="Virtual Machines Dasv6 Series Windows"),
+                 self.item("Standard_D2as_v6", 0.02, name="D2as v6 Spot"), self.item("Standard_D2as_v6", 0.03, name="D2as v6 Low Priority"),
+                 self.item("Standard_D2as_v6", 0.09, eff="2020-01-01T00:00:00Z"), self.item("Standard_D2as_v6", 0.50, eff="2099-01-01T00:00:00Z")]
+        self.assertEqual(pick(items, now="2026-12-09T00:00:00Z"), {"standard_d2as_v6": {"linux": 0.11, "windows": 0.20}})
+
+    def test_batches_cache_and_unknown(self):
+        from vmmig.pricing import BATCH, Prices
+        calls = []
+
+        def fetch(url):
+            calls.append(url)
+            return {"Items": [self.item("Standard_D2as_v6", 0.11)], "NextPageLink": None}
+        p = Prices(fetch=fetch)
+        sizes_ = ["Standard_D2as_v6"] + [f"Standard_X{i}" for i in range(BATCH)]
+        got = p.get("West Europe", sizes_, "eur")
+        self.assertEqual((got["Standard_D2as_v6"], got["Standard_X0"], len(calls)), ({"linux": 0.11}, None, 2))
+        self.assertIn("armRegionName%20eq%20%27westeurope%27", calls[0]); self.assertIn("currencyCode='EUR'", calls[0])
+        p.get("westeurope", ["Standard_D2as_v6", "bad'size"], "EUR")
+        self.assertEqual(len(calls), 2)  # cached, injection-like names dropped
+        with self.assertRaises(ValueError):
+            p.get("westeurope", ["Standard_D2as_v6"], "XXX")
+
+
 class TestPdfReport(unittest.TestCase):
     def test_build_pdf_all_verdicts_and_discovery(self):
         try:
@@ -670,6 +701,14 @@ class AzRetryTests(unittest.TestCase):
             self.assertEqual(c.post("/api/discovery/load", json={"only_impacted": False}, headers=H).json["count"], 2)
             vm2 = ARG_VMS[1]["id"]
             self.assertEqual(c.post("/api/discovery/load", json={"ids": [vm2]}, headers=H).json["count"], 1)
+            self.assertEqual(s["rows"][0]["os_type"], "Windows")  # selects the Windows PAYG price in the UI
+            with mock.patch.object(st.prices, "get", return_value={"Standard_D4ds_v7": {"linux": 0.2, "windows": 0.3}}) as pg:
+                r = c.get("/api/prices?region=westeurope&currency=EUR&sizes=D4ds_v7", headers=H).json
+                self.assertEqual((r["ok"], r["prices"]["Standard_D4ds_v7"]["windows"]), (True, 0.3))
+                pg.assert_called_with("westeurope", ["Standard_D4ds_v7"], "EUR")
+            with mock.patch.object(st.prices, "get", side_effect=OSError("offline")):
+                self.assertEqual(c.get("/api/prices?region=westeurope&sizes=D4ds_v7", headers=H).status_code, 502)
+            self.assertEqual(c.get("/api/prices?region=westeurope", headers=H).status_code, 400)
             self.assertEqual(c.get("/api/report.pdf", headers=H).status_code, 400)  # nothing assessed yet
             st.assess[st.order[0]] = rules.decide(facts(guest=WIN_OK), "Standard_D2ads_v6")
             r = c.get("/api/report.pdf", headers=H)
