@@ -637,6 +637,47 @@ class TestWeb(unittest.TestCase):
             self.assertIsNone(c.get("/api/state", headers=H).json["rows"][0]["run"])
 
 
+    def test_console_log(self):
+        from unittest import mock
+
+        import webapp
+        self.assertEqual(webapp.classify("[read] az vm show -g rg"), ("INFO", "cmd"))
+        self.assertEqual(webapp.classify("   -> ERROR rc=1 boom")[0], "ERROR")
+        self.assertEqual(webapp.classify("WARNING: quota low")[0], "WARN")
+        self.assertEqual(webapp.classify("   -> failed rc=3 (handled by the caller): not found")[0], "WARN")
+        self.assertEqual(webapp.classify("disk copied"), ("INFO", ""))
+        st = webapp.State()
+        st.acknowledged = True
+        H = {"X-VMMIG-Token": "T"}
+
+        def failing(self_, subs, check_skus, echo):
+            echo("[read] az graph query -q x")
+            raise RuntimeError("tenant unreachable")
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(webapp.Context, "discover", failing):
+            st.settings["workdir"] = d
+            app = webapp.create_app(st, token="T")
+
+            @app.get("/api/boom")
+            def boom():
+                raise ValueError("kaboom")
+            c = app.test_client()
+            self.assertTrue(c.post("/api/discover", json={"subscriptions": [SUB]}, headers=H).json["ok"])
+            st.pool_assess.shutdown(wait=True)
+            r = c.get("/api/boom", headers=H)
+            self.assertEqual((r.status_code, r.json["ok"]), (500, False))
+            c.post("/api/discover", json={"subscriptions": []}, headers=H)  # ok=False 400 response
+            ev = c.get("/api/log?since=0", headers=H).json
+            msgs = [(e["level"], e["kind"], e["msg"]) for e in ev["events"]]
+            self.assertIn(("INFO", "cmd", "[read] az graph query -q x"), msgs)
+            self.assertTrue(any(lv == "ERROR" and "tenant unreachable" in m and "Traceback" in m for lv, _, m in msgs))
+            self.assertTrue(any(lv == "ERROR" and "kaboom" in m and "Traceback" in m for lv, _, m in msgs))
+            self.assertTrue(any(lv == "WARN" and m.startswith("POST /api/discover -> HTTP 400") for lv, _, m in msgs))
+            self.assertEqual(c.get(f"/api/log?since={ev['last']}", headers=H).json["events"], [])
+            t = c.get("/api/log.txt", headers=H)
+            self.assertIn("attachment", t.headers["Content-Disposition"])
+            self.assertIn("ValueError: kaboom", t.data.decode())
+
+
 class AzRetryTests(unittest.TestCase):
     def _run(self, stderrs, mutating):
         from unittest import mock

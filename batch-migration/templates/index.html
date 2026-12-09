@@ -84,6 +84,15 @@
   #conBar { flex: none; display: flex; align-items: center; gap: 12px; padding: 6px 22px; background: var(--panel); border-bottom: 1px solid var(--border); font-size: 12.5px; }
   #conBar button { padding: 4px 12px; font-size: 12px; }
   #log { flex: 1; overflow: auto; color: #c7d3e6; font-family: Consolas, "Cascadia Mono", monospace; font-size: 11.5px; padding: 10px 22px; white-space: pre-wrap; margin: 0; }
+  #log .ln { display: block; }
+  #log .ln .ts { color: #6b7a90; }
+  #log .ln .src { color: #8a99b3; }
+  #log .ln.cmd .msg { color: #5cb8ff; }
+  #log .ln.cmd.change .msg { color: #8fd0ff; font-weight: 600; }
+  #log .ln.warn, #log .ln.warn .msg { color: #ffa94d; }
+  #log .ln.error, #log .ln.error .msg { color: #ff6b6b; }
+  #log .ln.sys { color: #9aa7bd; font-style: italic; }
+  #conLegend span { margin-right: 8px; }
   #overlay { position: fixed; inset: 0; background: rgba(3,7,15,.85); display: flex; align-items: center; justify-content: center; z-index: 20; }
   #overlay .box { background: var(--panel); border: 1px solid var(--border); max-width: 820px; padding: 22px; border-radius: 14px; }
   .eol { background: #7b3fe4; }
@@ -255,11 +264,13 @@
 <aside id="console">
   <div id="conGrip" title="drag to resize the console"></div>
   <div id="conBar">
-    <b>&gt;_ Console</b><span class="muted">Jobs / log, newest first. Full logs are in the work folder.</span>
+    <b>&gt;_ Console</b><span class="muted">Live log, newest at the bottom.</span>
+    <span id="conLegend" class="small"><span style="color:#5cb8ff">&#9632; command</span><span style="color:#c7d3e6">&#9632; output</span><span style="color:#ffa94d">&#9632; warning</span><span style="color:#ff6b6b">&#9632; error</span></span>
     <span id="conSum" class="small"></span>
-    <button id="conToggle" style="margin-left:auto" title="hide / show the console">&#9662; Hide</button>
+    <button id="conDownload" style="margin-left:auto" title="download the whole log (server + browser errors) for analysis">&#8681; Download log</button>
+    <button id="conToggle" title="hide / show the console">&#9662; Hide</button>
   </div>
-  <div id="log">No job yet.</div>
+  <div id="log"><span class="ln sys" id="logEmpty">Log is empty.</span></div>
 </aside>
 
 <script>
@@ -274,9 +285,13 @@ async function api(path, opts = {}) {
   opts.headers = Object.assign({"X-VMMIG-Token": TOKEN}, opts.headers || {});
   if (opts.json !== undefined) { opts.method = opts.method || "POST"; opts.body = JSON.stringify(opts.json);
     opts.headers["Content-Type"] = "application/json"; }
-  const r = await fetch(path, opts);
+  let r;
+  try { r = await fetch(path, opts); }
+  catch (e) { clientLog("ERROR", `${opts.method || "GET"} ${path} - network error: ${e.message || e} (is the web server still running?)`);
+    return {ok: false, error: `network error: ${e.message || e}`}; }
   let data = {};
-  try { data = await r.json(); } catch (e) { data = {ok: false, error: r.statusText}; }
+  try { data = await r.json(); } catch (e) { data = {ok: false, error: r.statusText};
+    if (!String(path).startsWith("/api/log")) clientLog("ERROR", `${opts.method || "GET"} ${path} -> HTTP ${r.status}: response is not JSON (${e.message})`); }
   if (!r.ok && data.ok === undefined) data.ok = false;
   return data;
 }
@@ -717,9 +732,66 @@ $("conGrip").onmousedown = e => {
   document.addEventListener("mousemove", move); document.addEventListener("mouseup", up);
 };
 window.addEventListener("resize", conLayout);
+// ---------------------------------------------------------------- console: append-only log
+let LOGSEQ = 0;
+const CLIENT_LINES = [], LOG_DOM_MAX = 5000;
+const nowTxt = () => { const d = new Date(), p = n => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`; };
+function lineKind(e) {
+  if (e.kind === "cmd" || /^\s*\[(read|CHANGE|DRY-RUN)\]/.test(e.msg)) return /^\s*\[CHANGE\]/.test(e.msg) ? "cmd change" : "cmd";
+  if (e.level === "ERROR") return "error";
+  if (e.level === "WARN") return "warn";
+  return "";
+}
+function appendLog(events) {
+  if (!events.length) return;
+  const box = $("log"), atBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 30;
+  const empty = $("logEmpty"); if (empty) empty.remove();
+  const frag = document.createDocumentFragment();
+  for (const e of events) {
+    const ln = document.createElement("span");
+    ln.className = "ln " + (e.sys ? "sys" : lineKind(e));
+    ln.innerHTML = e.sys ? esc(e.msg) : `<span class="ts">${esc(e.time)}</span> ${e.level !== "INFO" ? `<b>${esc(e.level)}</b> ` : ""}` +
+      `<span class="src">[${esc(e.source)}]</span> <span class="msg">${esc(e.msg)}</span>`;
+    frag.appendChild(ln);
+  }
+  box.appendChild(frag);
+  while (box.childElementCount > LOG_DOM_MAX) box.firstElementChild.remove();
+  if (atBottom) box.scrollTop = box.scrollHeight;
+}
+function clientLog(level, msg) {
+  const e = {time: nowTxt(), level, source: "browser", msg: String(msg)};
+  CLIENT_LINES.push(`${e.time} ${level.padEnd(5)} [browser] ${e.msg}`);
+  appendLog([e]);
+}
+window.addEventListener("error", ev => clientLog("ERROR", `JavaScript error: ${ev.message} (${ev.filename || ""}:${ev.lineno || ""})` + (ev.error && ev.error.stack ? "\n" + ev.error.stack : "")));
+window.addEventListener("unhandledrejection", ev => clientLog("ERROR", `Unhandled promise rejection: ${ev.reason && (ev.reason.stack || ev.reason.message) || ev.reason}`));
+async function pollLog() {
+  try {
+    const r = await api("/api/log?since=" + LOGSEQ);
+    if (r.events) {
+      if (r.last < LOGSEQ) { LOGSEQ = 0; appendLog([{sys: true, msg: "--- web server restarted, log reset ---"}]); }
+      else { appendLog(r.events); if (r.events.length) LOGSEQ = r.events[r.events.length - 1].seq; else LOGSEQ = r.last; }
+    }
+  } finally { clearTimeout(pollLog.t); pollLog.t = setTimeout(pollLog, 2000); }
+}
+$("conDownload").onclick = async () => {
+  let txt;
+  try {
+    const r = await fetch("/api/log.txt", {headers: {"X-VMMIG-Token": TOKEN}});
+    if (!r.ok) throw new Error("HTTP " + r.status);
+    txt = await r.text();
+  } catch (e) { clientLog("ERROR", "log download from the server failed: " + e.message);
+    txt = "# server log unavailable: " + e.message + "\n"; }
+  if (CLIENT_LINES.length) txt += "\n# --- browser-side errors ---\n" + CLIENT_LINES.join("\n") + "\n";
+  const p = n => String(n).padStart(2, "0"), d = new Date();
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(new Blob([txt], {type: "text/plain"}));
+  a.download = `vmmig-console-${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}-${p(d.getHours())}${p(d.getMinutes())}${p(d.getSeconds())}.log`;
+  document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+};
+pollLog();
 function renderConsole(jobs) {
-  $("log").textContent = jobs.length ? jobs.map(x => `[${x.started}] ${x.kind} ${x.vm || ""}: ${x.status}` +
-     (x.result ? " " + JSON.stringify(x.result) : "") + (x.log.length ? "\n    " + x.log.slice(-8).join("\n    ") : "")).join("\n") : "No job yet.";
   const n = st => jobs.filter(x => x.status === st).length;
   $("conSum").innerHTML = jobs.length ? [n("running") && `<span class="badge running">${n("running")} running</span>`,
     n("done") && `<span class="ok">${n("done")} done</span>`, n("error") && `<span class="err">${n("error")} error</span>`]

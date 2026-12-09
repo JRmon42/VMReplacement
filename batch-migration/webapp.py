@@ -8,6 +8,7 @@ from __future__ import annotations
 import argparse
 import io
 import json
+import re
 import secrets
 import subprocess
 import sys
@@ -20,13 +21,29 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from flask import Flask, abort, jsonify, render_template, request  # noqa: E402
+from flask import Flask, Response, abort, jsonify, render_template, request  # noqa: E402
+from werkzeug.exceptions import HTTPException  # noqa: E402
 
 from vmmig import discover, pricing, rules, sizes, spreadsheet, version, warning  # noqa: E402
 from vmmig.azcli import Az  # noqa: E402
 from vmmig.service import Context  # noqa: E402
 
 MAX_UPLOAD = 20 * 1024 * 1024
+LOG_MAX = 20000  # events kept in memory for the console / download
+_CMD_RE = re.compile(r"^\s*\[(read|CHANGE|DRY-RUN)\]")
+_ERR_RE = re.compile(r"^\s*(->\s*)?(ERROR|Traceback|FAILED)\b")
+_WARN_RE = re.compile(r"^\s*(->\s*)?(WARNING|WARN\b|network error|failed rc=)|\(handled by the caller\)", re.I)
+
+
+def classify(line: str) -> tuple[str, str]:
+    """(level, kind) of a job output line: kind 'cmd' = an executed az command line."""
+    if _CMD_RE.match(line):
+        return "INFO", "cmd"
+    if _ERR_RE.match(line):
+        return "ERROR", ""
+    if _WARN_RE.search(line):
+        return "WARN", ""
+    return "INFO", ""
 
 
 class State:
@@ -47,6 +64,22 @@ class State:
         self.discovery = None  # {"job", "status", "subscriptions", "result"} of the last tenant scan
         self.pool_assess = ThreadPoolExecutor(max_workers=4, thread_name_prefix="assess")
         self.pool_migrate = ThreadPoolExecutor(max_workers=2, thread_name_prefix="migrate")
+        self.events = []      # append-only console log: {"seq", "time", "level", "source", "msg"}
+        self.seq = 0
+        self.log_lock = threading.Lock()
+
+    def event(self, level: str, source: str, msg: str, kind: str = ""):
+        with self.log_lock:
+            self.seq += 1
+            self.events.append({"seq": self.seq, "time": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+                                "level": level, "source": source, "msg": str(msg).rstrip(), "kind": kind})
+            del self.events[:-LOG_MAX]
+
+
+def format_event(e: dict) -> str:
+    lines = e["msg"].splitlines() or [""]
+    head = f"{e['time']} {e['level']:<5} [{e['source']}] {lines[0]}"
+    return "\n".join([head] + ["    " + ln for ln in lines[1:]])
 
 
 def create_app(state: State | None = None, token: str | None = None) -> Flask:
@@ -106,20 +139,29 @@ def create_app(state: State | None = None, token: str | None = None) -> Flask:
         job = {"id": jid, "kind": kind, "key": key, "vm": S.rows.get(key, {}).get("name"), "status": "queued",
                "log": [], "started": datetime.now().strftime("%H:%M:%S"), "result": None}
 
-        def echo(line):
+        src = f"{kind}{' ' + job['vm'] if job['vm'] else ''}"
+
+        def echo(line, level=None):
+            line = str(line)
             with S.lock:
                 job["log"].append(line)
                 del job["log"][:-400]
+            lv, kind = classify(line)
+            S.event(level or lv, src, line, kind)
 
         def run():
             job["status"] = "running"
+            S.event("INFO", src, f"job {jid} started")
             try:
                 job["result"] = fn(echo)
                 job["status"] = "done"
+                res = json.dumps(job["result"], default=str) if job["result"] is not None else ""
+                S.event("INFO", src, f"job {jid} finished: done" + (f" - result: {res[:400]}{'...' if len(res) > 400 else ''}" if res else ""))
             except Exception as e:  # noqa: BLE001 - surfaced to the UI
                 job["status"] = "error"
-                echo(f"ERROR: {e}")
-                echo(traceback.format_exc()[-1500:])
+                with S.lock:
+                    job["log"] += [f"ERROR: {type(e).__name__}: {e}", traceback.format_exc()[-1500:]]
+                S.event("ERROR", src, f"job {jid} failed - {type(e).__name__}: {e}\n{traceback.format_exc().rstrip()}")
             finally:
                 with S.lock:
                     S.busy.discard(key)
@@ -144,6 +186,52 @@ def create_app(state: State | None = None, token: str | None = None) -> Flask:
                 "price_impact": discover.price_impact(r["size"], None, r.get("location")) if r.get("size") else None,
                 "eol": discover.retirement(r["size"]) if r.get("size") else None,
                 "candidates": cands, "assessment": S.assess.get(k), "run": S.runs.get(k), "busy": k in S.busy}
+
+    # ------------------------------------------------------------------ errors -> console log
+    @app.errorhandler(HTTPException)
+    def http_error(e):
+        if request.path.startswith("/api/"):
+            S.event("ERROR" if e.code >= 500 else "WARN", "api", f"{request.method} {request.path} -> HTTP {e.code} {e.name}: {e.description}")
+        return e
+
+    @app.errorhandler(Exception)
+    def unhandled(e):
+        S.event("ERROR", "api", f"{request.method} {request.path} raised {type(e).__name__}: {e}\n{traceback.format_exc().rstrip()}")
+        return jsonify(ok=False, error=f"{type(e).__name__}: {e} (details in the console log)"), 500
+
+    @app.after_request
+    def log_api_errors(resp):
+        if request.path.startswith("/api/") and resp.is_json and resp.status_code != 500:
+            d = resp.get_json(silent=True)
+            if isinstance(d, dict) and d.get("ok") is False:
+                S.event("ERROR" if resp.status_code >= 500 else "WARN", "api",
+                        f"{request.method} {request.path} -> HTTP {resp.status_code}: {d.get('error') or 'failed'}")
+        return resp
+
+    @app.get("/api/log")
+    def get_log():
+        guard(ack=False)
+        try:
+            since = int(request.args.get("since", 0))
+        except ValueError:
+            since = 0
+        with S.log_lock:
+            ev = [e for e in S.events[-2000:] if e["seq"] > since] if since < S.seq else []
+            return jsonify(events=ev, last=S.seq)
+
+    @app.get("/api/log.txt")
+    def get_log_txt():
+        guard(ack=False)
+        b, st = version.get(), S.settings
+        head = [f"# VM modernization console log - downloaded {datetime.now():%Y-%m-%d %H:%M:%S}",
+                f"# build {b.get('short')} ({b.get('date')}){' + local changes' if b.get('dirty') else ''}",
+                f"# mode {st['mode']}{' DRY-RUN' if st['dry_run'] else ' LIVE CHANGES'}, tenant {st['tenant'] or '(default)'}, "
+                f"{len(S.order)} VM(s) loaded{' from ' + S.filename if S.filename else ''}", ""]
+        with S.log_lock:
+            body = [format_event(e) for e in S.events]
+        name = f"vmmig-console-{datetime.now():%Y%m%d-%H%M%S}.log"
+        return Response("\n".join(head + body) + "\n", mimetype="text/plain",
+                        headers={"Content-Disposition": f'attachment; filename="{name}"'})
 
     # ------------------------------------------------------------------ pages
     @app.get("/")
