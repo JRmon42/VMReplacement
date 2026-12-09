@@ -106,6 +106,12 @@
   .kv > span { background: var(--panel2); border: 1px solid var(--border); border-radius: 8px; padding: 6px 10px; margin: 0; }
   #pdfBox { margin-top: 14px; padding: 12px 16px; background: #0f2440; border: 1px solid #1f4d86; border-left: 4px solid var(--accent); border-radius: 10px; }
   .foot { color: var(--muted); font-size: 12px; margin-top: 12px; line-height: 1.6; }
+  /* VM table: VM / Subscription / Current / Price share the free width equally; Region / Peaks / Target / Status / Actions = Actions width */
+  #vmTable { table-layout: fixed; min-width: 1280px; }
+  #vmTable col.cn { width: 168px; }
+  #vmTable > tbody > tr > td { overflow-wrap: anywhere; }
+  #vmTable th { white-space: normal; }
+  #vmTable select[data-tgt] { width: 100%; max-width: none; }
   .curcell { cursor: pointer; border-radius: 6px; margin: -3px; padding: 3px; }
   .curcell:hover { background: #1b2a48; outline: 1px solid #2f4470; }
   #vmPop { position: fixed; inset: 0; background: rgba(3,7,15,.75); display: none; align-items: flex-start; justify-content: center; z-index: 30; overflow: auto; padding: 40px 16px; }
@@ -228,7 +234,8 @@
   </div>
   <div id="vmFilters" title="Click a chip to show / hide the VMs of that category (double-click: show only that one)"></div>
   <div id="globalMsg" class="err"></div>
-  <div class="tablewrap"><table>
+  <div class="tablewrap"><table id="vmTable">
+    <colgroup><col style="width:34px"><col class="cw"><col class="cw"><col class="cn"><col class="cw"><col class="cw"><col class="cn"><col class="cn"><col class="cn"><col class="cn"></colgroup>
     <thead><tr><th></th><th>VM</th><th>Subscription / RG</th><th>Region</th><th>Current</th><th>Price impact (Feb 2027) / end of life</th><th>Peaks</th><th>Target size</th><th>Status</th><th>Actions</th></tr></thead>
     <tbody id="rows"></tbody>
   </table></div>
@@ -481,8 +488,8 @@ function render() {
       <td><div class="curcell" data-vmpop="${esc(r.key)}" title="click for the VM details">${esc(r.size)}<div class="small muted">${esc(r.size_desc)}</div>${(() => { const live = ((a && a.current_size) || "").replace("Standard_", "");
           return live && live.toLowerCase() !== String(r.size || "").replace("Standard_", "").toLowerCase()
             ? `<div class="small act">Azure now: <b>${esc(live)}</b></div>` : ""; })()}${dr ? discCurrent(dr) : ""}</div></td>
-      <td style="max-width:260px">${price}${eol ? `<div style="margin-top:3px">${eol}</div>` : ""}</td>
-      <td class="small" style="max-width:170px">${peaks(r)}</td>
+      <td>${price}${eol ? `<div style="margin-top:3px">${eol}</div>` : ""}</td>
+      <td class="small">${peaks(r)}</td>
       <td><select data-tgt="${r.key}">${opts.join("")}</select></td>
       <td>${status}${run && run.status !== "done" ? `<div class="small">migration: <b>${esc(run.status)}</b></div>` : ""}</td>
       <td><button data-assess="${r.key}" ${t && !r.busy ? "" : "disabled"} title="${t ? "" : "select a target size first"}">Assess</button>
@@ -530,7 +537,8 @@ $("rows").addEventListener("click", e => {
 
 const blank = v => v == null || v === "";
 function peaks(r) {
-  const L = r.assessment && r.assessment.load;
+  if (!r.assessment) return `<span class="muted" title="not assessed yet - the live assessment reads the last 30 days of CPU / memory load from Azure Monitor">N/A</span>`;
+  const L = r.assessment.load;
   if (L && (L.cpu_peak != null || L.mem_peak != null)) {
     const tip = `Azure Monitor, last ${L.days} days, ${L.hours} hour(s) with data. Peak = highest hourly average.` +
       (L.cpu_max != null ? ` CPU max ${L.cpu_max}% / avg ${L.cpu_avg}%.` : "") + (L.mem_max != null ? ` Memory used max ${L.mem_max}% / avg ${L.mem_avg}%.` : "");
@@ -542,7 +550,7 @@ function peaks(r) {
     return `CPU ${blank(r.cpu_peak) ? "-" : esc(r.cpu_peak)}%<br>Mem ${blank(r.mem_peak) ? "-" : esc(r.mem_peak)}%<div class="muted">spreadsheet</div>` +
       (L && L.reason ? `<div class="act" title="${esc(L.reason)}">Azure Monitor: ${esc(L.reason)}</div>` : "");
   if (L && L.reason) return `<span class="act">${esc(L.reason)}</span>`;
-  return `<span class="muted">not assessed yet - the live assessment reads the last 30 days from Azure Monitor</span>`;
+  return `<span class="muted" title="assessed before the load was collected: assess again">N/A</span>`;
 }
 function vmPop(key) {
   const r = STATE.rows.find(x => x.key === key); if (!r) return;

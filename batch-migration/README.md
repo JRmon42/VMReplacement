@@ -32,7 +32,7 @@ The toolkit was written to support the STMicroelectronics / Capgemini migration 
 | 2026-12-08 | `5b7053d`, `e8bc323`, `312f680` | Dark tabbed dashboard, GitHub commit hash and date in the header, jobs / log console docked at the bottom of every tab |
 | 2026-12-08 | `6db1200` | Targets also proposed for VMs with a known end of life (*VMs to modernize*); VM power state (Running / Deallocated / Stopped…) in the table, summary, CSV, CLI and PDF; tab renamed *Discover spreadsheet* |
 | 2026-12-08 | `8bf6c33` | VM table filters (impact, region, power state, assessment); the PDF shows the disk effort only for assessed VMs |
-| 2026-12-08 | see git log | **DONE** status after a completed migration; compact *Current* column with a VM details popup; **Peaks** read from Azure Monitor (30 days) during the assessment, or the reason why not |
+| 2026-12-08 | see git log | **DONE** status after a completed migration; aligned column widths; compact *Current* column with a VM details popup; **Peaks** read from Azure Monitor (30 days) during the assessment, or the reason why not |
 
 ## What it does
 
@@ -254,7 +254,7 @@ The Discover tenant tab shows the counts: VMs to modernize, price impacted, end 
 
 **Status** shows the assessment verdict, then **DONE** (green, "migrated to <size>") once the migration of the VM completed; the Assessment filter has a matching *done* chip.
 
-**Peaks** (CPU / memory load): the live assessment reads the last **30 days** of Azure Monitor platform metrics (`Percentage CPU`, `Available Memory Bytes`, hourly grain). The column shows the **highest hourly average** (sustained load, the value to use for sizing); the tooltip adds the 1-minute maximum and the average. When there is no Azure Monitor value, the spreadsheet value is shown (labelled *spreadsheet*), otherwise the **reason**: not assessed yet, offline preview, no permission (needs **Monitoring Reader** or Reader on the VM), no data in 30 days (VM deallocated all along), memory metric not emitted for this VM / OS, or the Azure Monitor error.
+**Peaks** (CPU / memory load): the live assessment reads the last **30 days** of Azure Monitor platform metrics (`Percentage CPU`, `Available Memory Bytes`, hourly grain). The column shows the **highest hourly average** (sustained load, the value to use for sizing); the tooltip adds the 1-minute maximum and the average. It shows **N/A** until the VM is assessed. After the assessment, when there is no Azure Monitor value, the spreadsheet value is shown (labelled *spreadsheet*), otherwise the **reason**: offline preview, no permission (needs **Monitoring Reader** or Reader on the VM), no data in 30 days (VM deallocated all along), memory metric not emitted for this VM / OS, or the Azure Monitor error.
 
 ## How to use: web interface
 
