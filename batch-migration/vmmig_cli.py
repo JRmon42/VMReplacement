@@ -10,6 +10,7 @@ Examples
   python vmmig_cli.py migrate --file Target_Models.xlsx --vm azubl00003 --target D4ads_v6 --execute
   python vmmig_cli.py rollback --vm-dir vmmig-runs/<sub>/<rg>/<vm>
   python vmmig_cli.py inventory --out legacy_vms.xlsx               # Resource Graph -> spreadsheet (same format)
+  python vmmig_cli.py discover --all-subscriptions --out discovery.csv   # tenant scan: price impact, targets, NICs, disks
 """
 from __future__ import annotations
 
@@ -23,7 +24,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from vmmig import rules, sizes, spreadsheet, warning  # noqa: E402
+from vmmig import discover, rules, sizes, spreadsheet, warning  # noqa: E402
 from vmmig.azcli import Az  # noqa: E402
 from vmmig.service import Context  # noqa: E402
 
@@ -167,7 +168,8 @@ def write_report(workdir, results):
     with open(p, "w", newline="", encoding="utf-8-sig") as f:
         w = csv.writer(f, delimiter=";")
         w.writerow(["VM", "Subscription", "Resource group", "Current", "Target", "Status", "Path", "OS", "Generation",
-                    "Blockers", "Actions", "Missing", "Warnings", "Alternative", "Alternative reason"])
+                    "Blockers", "Actions", "Missing", "Warnings", "Alternative", "Alternative reason",
+                    "Price impact Feb-2027", "Price impact details", "End of life (current)", "End of life (target)"])
         for a in results:
             os_ = a.get("os") or {}
             w.writerow([a.get("vm"), a.get("subscription_id"), a.get("resource_group"), a.get("current_size"), a.get("target"),
@@ -176,9 +178,20 @@ def write_report(workdir, results):
                         " | ".join(i["message"] for i in a.get("actions") or []),
                         " | ".join(i["message"] for i in a.get("incomplete") or []),
                         " | ".join(i["message"] for i in a.get("warnings") or []),
-                        a.get("alternative"), a.get("alternative_reason")])
+                        a.get("alternative"), a.get("alternative_reason"),
+                        "+".join((a.get("price_impact") or {}).get("codes") or []), (a.get("price_impact") or {}).get("summary"),
+                        ((a.get("end_of_life") or {}).get("current") or {}).get("date"),
+                        ((a.get("end_of_life") or {}).get("target") or {}).get("date")])
     (Path(workdir) / "assessment_report.json").write_text(json.dumps(results, indent=2, default=str), encoding="utf-8")
     print(f"\nReport: {p}")
+    try:
+        from vmmig import pdf_report
+    except ImportError:
+        print("   (PDF report skipped: pip install reportlab)")
+        return
+    pdf = Path(workdir) / "assessment_report.pdf"
+    pdf_report.build_pdf(results, pdf, meta={"source": str(workdir)})
+    print(f"PDF report: {pdf}")
 
 
 # --------------------------------------------------------------------------- commands
@@ -262,6 +275,62 @@ def cmd_inventory(args, input_fn=input):
     print(f"{len(rows)} legacy-size VMs written to {args.out} (load it with --file or in the web UI)")
 
 
+def cmd_discover(args, input_fn=input):
+    """Read-only tenant scan: Feb-2027 price impact, proposed targets, NICs and disks (with migration effort)."""
+    tenant = ensure_login(args, input_fn)
+    ctx = Context(workdir=args.workdir, offline=True, tenant_id=tenant, echo=print)
+    subs = ctx.subscriptions(echo=None)
+    if not subs:
+        sys.exit(f"No subscription visible in tenant {tenant}")
+    by_key = {k.lower(): s["id"] for s in subs for k in (s["id"], s["name"] or "")}
+    if args.subscription:
+        missing = [x for x in args.subscription if x.lower() not in by_key]
+        if missing:
+            sys.exit(f"Unknown subscription(s) in tenant {tenant}: {', '.join(missing)}")
+        ids = list(dict.fromkeys(by_key[x.lower()] for x in args.subscription))
+    elif args.all_subscriptions or args.non_interactive:
+        ids = [s["id"] for s in subs if s["state"] == "Enabled"]
+    else:
+        for i, s in enumerate(subs, 1):
+            print(f"  {i:3}. {s['name']}  {s['id']}  {'' if s['state'] == 'Enabled' else s['state']}")
+        pick = ask("Subscriptions to scan (numbers like 1,3-4 or 'all')", "all", input_fn)
+        if pick.strip().lower() == "all":
+            ids = [s["id"] for s in subs if s["state"] == "Enabled"]
+        else:
+            idx = set()
+            for part in pick.replace(" ", "").split(","):
+                a, _, b = part.partition("-")
+                if a.isdigit():
+                    idx.update(range(int(a), int(b or a) + 1))
+            ids = [subs[i - 1]["id"] for i in sorted(idx) if 0 < i <= len(subs)]
+    res = ctx.discover(ids, check_skus=args.check_skus, echo=print)
+    rows = [r for r in res["rows"] if r["modernize"] or not args.only_impacted]
+    s = res["summary"]
+    print(f"\n{s['vms']} VM(s) scanned in {len(ids)} subscription(s): {s['impacted']} impacted "
+          f"(regional {s['regional']}, legacy v1/v2 {s['legacy']}, both {s['both']}); {s['eol']} with an end of life "
+          f"({s['eol_only']} without price impact); {s['modernize']} to modernize")
+    for r in rows:
+        if not r["modernize"]:
+            continue
+        tg = ", ".join(c["short"] + ("(n/a)" if c["available"] is False else "") for c in r["targets"][:4]) or "-"
+        eol = f" EOL {r['eol']['date']}" if r["eol"] else ""
+        print(f"  {r['name']:<28} {r['power']:<12} {r['location']:<15} {sizes.short(r['size'] or ''):<16} "
+              f"{'+'.join(r['impact']['codes']) + eol:<42} disks={len(r['disks'])}/{r['disk_effort']:<7} -> {tg}")
+    out = Path(args.out)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    if out.suffix.lower() == ".json":
+        out.write_text(json.dumps({**res, "rows": rows}, indent=2, default=str), encoding="utf-8")
+    elif out.suffix.lower() in (".xlsx", ".xlsm"):
+        spreadsheet.write_xlsx(discover.to_vmrows(rows, only_impacted=True), str(out))
+    else:
+        with open(out, "w", newline="", encoding="utf-8-sig") as f:
+            w = csv.writer(f, delimiter=";")
+            w.writerow(discover.CSV_HEADER)
+            w.writerows(discover.csv_rows(rows))
+    print(f"Written to {out}" + (" (impacted VMs, same format as the Target_Models spreadsheet)"
+                                 if out.suffix.lower() in (".xlsx", ".xlsm") else ""))
+
+
 def main(argv=None, input_fn=input):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sp = ap.add_subparsers(dest="cmd", required=True)
@@ -298,6 +367,14 @@ def main(argv=None, input_fn=input):
     p = sp.add_parser("inventory")
     common(p)
     p.add_argument("--out", default="legacy_vms.xlsx")
+    p = sp.add_parser("discover", help="read-only tenant scan: Feb-2027 price impact, target SKUs, NICs, disks + effort")
+    common(p)
+    p.add_argument("--subscription", action="append", help="subscription ID or name (repeatable; default: ask)")
+    p.add_argument("--all-subscriptions", action="store_true", help="scan every enabled subscription of the tenant")
+    p.add_argument("--check-skus", action="store_true", help="check target size availability per region (slower)")
+    p.add_argument("--only-impacted", action="store_true", help="write only the VMs to modernize: impacted by the price updates or with an announced end of life")
+    p.add_argument("--out", default="vmmig_discovery.csv",
+                   help=".csv (one row per VM), .json (full detail) or .xlsx (impacted VMs, loadable by assess/migrate)")
 
     args = ap.parse_args(argv)
     if args.i_understand:
@@ -310,6 +387,8 @@ def main(argv=None, input_fn=input):
         cmd_assess(args, migrate=args.cmd == "migrate", input_fn=input_fn)
     elif args.cmd == "rollback":
         cmd_rollback(args, input_fn)
+    elif args.cmd == "discover":
+        cmd_discover(args, input_fn)
     else:
         cmd_inventory(args, input_fn)
     return 0

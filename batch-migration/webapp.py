@@ -8,6 +8,7 @@ from __future__ import annotations
 import argparse
 import io
 import json
+import re
 import secrets
 import subprocess
 import sys
@@ -20,13 +21,29 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from flask import Flask, abort, jsonify, render_template, request  # noqa: E402
+from flask import Flask, Response, abort, jsonify, render_template, request  # noqa: E402
+from werkzeug.exceptions import HTTPException  # noqa: E402
 
-from vmmig import rules, sizes, spreadsheet, warning  # noqa: E402
+from vmmig import discover, pricing, rules, sizes, spreadsheet, version, warning  # noqa: E402
 from vmmig.azcli import Az  # noqa: E402
 from vmmig.service import Context  # noqa: E402
 
 MAX_UPLOAD = 20 * 1024 * 1024
+LOG_MAX = 20000  # events kept in memory for the console / download
+_CMD_RE = re.compile(r"^\s*\[(read|CHANGE|DRY-RUN)\]")
+_ERR_RE = re.compile(r"^\s*(->\s*)?(ERROR|Traceback|FAILED)\b")
+_WARN_RE = re.compile(r"^\s*(->\s*)?(WARNING|WARN\b|network error|failed rc=)|\(handled by the caller\)", re.I)
+
+
+def classify(line: str) -> tuple[str, str]:
+    """(level, kind) of a job output line: kind 'cmd' = an executed az command line."""
+    if _CMD_RE.match(line):
+        return "INFO", "cmd"
+    if _ERR_RE.match(line):
+        return "ERROR", ""
+    if _WARN_RE.search(line):
+        return "WARN", ""
+    return "INFO", ""
 
 
 class State:
@@ -43,8 +60,26 @@ class State:
         self.settings = {"mode": "offline", "tenant": "", "dry_run": True, "workdir": "vmmig-runs",
                          "snapshot_rg": "", "snapshot_sku": "Standard_LRS", "restore_point": False, "sub_map": ""}
         self.ctx = None
+        self.prices = pricing.Prices()
+        self.discovery = None  # {"job", "status", "subscriptions", "result"} of the last tenant scan
         self.pool_assess = ThreadPoolExecutor(max_workers=4, thread_name_prefix="assess")
         self.pool_migrate = ThreadPoolExecutor(max_workers=2, thread_name_prefix="migrate")
+        self.events = []      # append-only console log: {"seq", "time", "level", "source", "msg"}
+        self.seq = 0
+        self.log_lock = threading.Lock()
+
+    def event(self, level: str, source: str, msg: str, kind: str = ""):
+        with self.log_lock:
+            self.seq += 1
+            self.events.append({"seq": self.seq, "time": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+                                "level": level, "source": source, "msg": str(msg).rstrip(), "kind": kind})
+            del self.events[:-LOG_MAX]
+
+
+def format_event(e: dict) -> str:
+    lines = e["msg"].splitlines() or [""]
+    head = f"{e['time']} {e['level']:<5} [{e['source']}] {lines[0]}"
+    return "\n".join([head] + ["    " + ln for ln in lines[1:]])
 
 
 def create_app(state: State | None = None, token: str | None = None) -> Flask:
@@ -104,20 +139,29 @@ def create_app(state: State | None = None, token: str | None = None) -> Flask:
         job = {"id": jid, "kind": kind, "key": key, "vm": S.rows.get(key, {}).get("name"), "status": "queued",
                "log": [], "started": datetime.now().strftime("%H:%M:%S"), "result": None}
 
-        def echo(line):
+        src = f"{kind}{' ' + job['vm'] if job['vm'] else ''}"
+
+        def echo(line, level=None):
+            line = str(line)
             with S.lock:
                 job["log"].append(line)
                 del job["log"][:-400]
+            lv, kind = classify(line)
+            S.event(level or lv, src, line, kind)
 
         def run():
             job["status"] = "running"
+            S.event("INFO", src, f"job {jid} started")
             try:
                 job["result"] = fn(echo)
                 job["status"] = "done"
+                res = json.dumps(job["result"], default=str) if job["result"] is not None else ""
+                S.event("INFO", src, f"job {jid} finished: done" + (f" - result: {res[:400]}{'...' if len(res) > 400 else ''}" if res else ""))
             except Exception as e:  # noqa: BLE001 - surfaced to the UI
                 job["status"] = "error"
-                echo(f"ERROR: {e}")
-                echo(traceback.format_exc()[-1500:])
+                with S.lock:
+                    job["log"] += [f"ERROR: {type(e).__name__}: {e}", traceback.format_exc()[-1500:]]
+                S.event("ERROR", src, f"job {jid} failed - {type(e).__name__}: {e}\n{traceback.format_exc().rstrip()}")
             finally:
                 with S.lock:
                     S.busy.discard(key)
@@ -136,16 +180,64 @@ def create_app(state: State | None = None, token: str | None = None) -> Flask:
             cands.append({"size": c["size"], "short": sizes.short(c["size"]), "labels": c["labels"],
                           "desc": f"{s.vcpu} vCPU / {s.mem_gb:g} GiB / temp {s.temp_gb or 0} GiB / {sizes.generation_label(c['size'])}" if s else ""})
         return {**{x: r.get(x) for x in ("key", "name", "subscription", "resource_group", "app", "cpu_peak", "mem_peak",
-                                         "migration_status", "temp_disk", "location", "note")},
+                                         "migration_status", "temp_disk", "location", "resource_id", "note", "power", "os_type")},
                 "size": sizes.short(r["size"] or "?"),
                 "size_desc": f"{cs.vcpu} vCPU / {cs.mem_gb:g} GiB / temp {cs.temp_gb or 0} GiB" if cs else "",
+                "price_impact": discover.price_impact(r["size"], None, r.get("location")) if r.get("size") else None,
+                "eol": discover.retirement(r["size"]) if r.get("size") else None,
                 "candidates": cands, "assessment": S.assess.get(k), "run": S.runs.get(k), "busy": k in S.busy}
+
+    # ------------------------------------------------------------------ errors -> console log
+    @app.errorhandler(HTTPException)
+    def http_error(e):
+        if request.path.startswith("/api/"):
+            S.event("ERROR" if e.code >= 500 else "WARN", "api", f"{request.method} {request.path} -> HTTP {e.code} {e.name}: {e.description}")
+        return e
+
+    @app.errorhandler(Exception)
+    def unhandled(e):
+        S.event("ERROR", "api", f"{request.method} {request.path} raised {type(e).__name__}: {e}\n{traceback.format_exc().rstrip()}")
+        return jsonify(ok=False, error=f"{type(e).__name__}: {e} (details in the console log)"), 500
+
+    @app.after_request
+    def log_api_errors(resp):
+        if request.path.startswith("/api/") and resp.is_json and resp.status_code != 500:
+            d = resp.get_json(silent=True)
+            if isinstance(d, dict) and d.get("ok") is False:
+                S.event("ERROR" if resp.status_code >= 500 else "WARN", "api",
+                        f"{request.method} {request.path} -> HTTP {resp.status_code}: {d.get('error') or 'failed'}")
+        return resp
+
+    @app.get("/api/log")
+    def get_log():
+        guard(ack=False)
+        try:
+            since = int(request.args.get("since", 0))
+        except ValueError:
+            since = 0
+        with S.log_lock:
+            ev = [e for e in S.events[-2000:] if e["seq"] > since] if since < S.seq else []
+            return jsonify(events=ev, last=S.seq)
+
+    @app.get("/api/log.txt")
+    def get_log_txt():
+        guard(ack=False)
+        b, st = version.get(), S.settings
+        head = [f"# VM modernization console log - downloaded {datetime.now():%Y-%m-%d %H:%M:%S}",
+                f"# build {b.get('short')} ({b.get('date')}){' + local changes' if b.get('dirty') else ''}",
+                f"# mode {st['mode']}{' DRY-RUN' if st['dry_run'] else ' LIVE CHANGES'}, tenant {st['tenant'] or '(default)'}, "
+                f"{len(S.order)} VM(s) loaded{' from ' + S.filename if S.filename else ''}", ""]
+        with S.log_lock:
+            body = [format_event(e) for e in S.events]
+        name = f"vmmig-console-{datetime.now():%Y%m%d-%H%M%S}.log"
+        return Response("\n".join(head + body) + "\n", mimetype="text/plain",
+                        headers={"Content-Disposition": f'attachment; filename="{name}"'})
 
     # ------------------------------------------------------------------ pages
     @app.get("/")
     def index():
         return render_template("index.html", token=TOKEN, banner=warning.HTML_BANNER, title=warning.WARNING_TITLE,
-                               text=warning.WARNING_TEXT, phrase=warning.CONFIRM_PHRASE)
+                               text=warning.WARNING_TEXT, phrase=warning.CONFIRM_PHRASE, build=version.get())
 
     @app.post("/api/ack")
     def ack():
@@ -329,6 +421,26 @@ def create_app(state: State | None = None, token: str | None = None) -> Flask:
             return {"status": st.get("status")}
         return jsonify(ok=True, jobs=[new_job("rollback", k, fn)])
 
+    @app.get("/api/prices")
+    def get_prices():
+        """PAYG list prices of sizes in one region (public Azure Retail Prices API, cached 24 h)."""
+        guard()
+        region = request.args.get("region", "")
+        currency = request.args.get("currency", "EUR")
+        want = [sizes.norm(x) for x in request.args.get("sizes", "").split(",") if x.strip()][:60]
+        if not region or not want:
+            return jsonify(ok=False, error="region and sizes are required"), 400
+        try:
+            got = S.prices.get(region, want, currency)
+        except Exception as e:  # noqa: BLE001 - network / API errors are shown in the UI
+            return jsonify(ok=False, error=f"Azure Retail Prices API not reachable: {e}"), 502
+        inc = {}
+        for s in want:
+            im = discover.impact(s, region)
+            inc[s] = {"pct": im["regional_pct"], "legacy": discover.IMPACT_LEGACY in im["codes"]}
+        return jsonify(ok=True, region=region, currency=currency.upper(), hours_per_month=pricing.HOURS_PER_MONTH,
+                       source=pricing.SOURCE, prices=got, increase_2027=inc, effective_2027=discover.EFFECTIVE_2027)
+
     @app.get("/api/jobs")
     def jobs():
         guard(ack=False)
@@ -338,21 +450,144 @@ def create_app(state: State | None = None, token: str | None = None) -> Flask:
         out.sort(key=lambda j: j["started"], reverse=True)
         return jsonify(jobs=out[:200], since=since)
 
+    # ------------------------------------------------------------------ tenant discovery (read-only)
+    DISCOVER_KEY = "__discover__"
+
+    @app.get("/api/subscriptions")
+    def subscriptions():
+        guard()
+        try:
+            subs = context().subscriptions()
+        except Exception as e:  # noqa: BLE001
+            return jsonify(ok=False, error=f"Cannot list subscriptions: {e}"), 400
+        if not subs:
+            t = S.settings.get("tenant")
+            return jsonify(ok=False, error="No subscription visible - run 'az login'" + (f" --tenant {t}" if t else "")
+                           + " (or set the tenant in Settings)"), 400
+        return jsonify(ok=True, subscriptions=subs, tenant=S.settings.get("tenant") or None)
+
+    @app.post("/api/discover")
+    def start_discover():
+        guard()
+        body = request.json or {}
+        subs = [str(s).strip() for s in body.get("subscriptions") or [] if str(s).strip()]
+        if not subs:
+            return jsonify(ok=False, error="Select at least one subscription"), 400
+        bad = [s for s in subs if not spreadsheet.is_guid(s)]
+        if bad:
+            return jsonify(ok=False, error=f"Not a subscription ID: {', '.join(bad)}"), 400
+        check = bool(body.get("check_skus"))
+        with S.lock:
+            if DISCOVER_KEY in S.busy:
+                return jsonify(ok=False, error="A discovery scan is already running"), 409
+        ctx = context()
+        disc = {"job": None, "status": "running", "subscriptions": subs, "check_skus": check, "result": None,
+                "started": datetime.now().strftime("%H:%M:%S")}
+
+        def fn(echo):
+            try:
+                res = ctx.discover(subs, check_skus=check, echo=echo)
+            except Exception:
+                disc["status"] = "error"
+                raise
+            with S.lock:
+                disc["result"], disc["status"] = res, "done"
+            s = res["summary"]
+            echo(f"discovery: {s['vms']} VM(s), {s['impacted']} price impacted, {s['eol']} with an end of life, "
+                 f"{s['modernize']} to modernize")
+            return {"vms": s["vms"], "impacted": s["impacted"], "eol": s["eol"], "modernize": s["modernize"]}
+        with S.lock:
+            S.discovery = disc
+        disc["job"] = new_job("discover", DISCOVER_KEY, fn)
+        return jsonify(ok=True, job=disc["job"])
+
+    @app.get("/api/discovery")
+    def get_discovery():
+        guard(ack=False)
+        with S.lock:
+            d = S.discovery
+            if not d:
+                return jsonify(discovery=None)
+            job = S.jobs.get(d["job"]) or {}
+            return jsonify(discovery={**{k: v for k, v in d.items()}, "log": job.get("log", [])[-15:]})
+
+    @app.get("/api/discovery.csv")
+    def discovery_csv():
+        guard(ack=False)
+        import csv
+        with S.lock:
+            res = (S.discovery or {}).get("result")
+        if not res:
+            return jsonify(ok=False, error="Run a discovery first"), 404
+        only = request.args.get("impacted") == "1"
+        buf = io.StringIO()
+        w = csv.writer(buf, delimiter=";")
+        w.writerow(discover.CSV_HEADER)
+        w.writerows(discover.csv_rows([r for r in res["rows"] if r.get("modernize", r["impacted"]) or not only]))
+        return app.response_class(buf.getvalue(), mimetype="text/csv",
+                                  headers={"Content-Disposition": "attachment; filename=vmmig_discovery.csv"})
+
+    @app.post("/api/discovery/load")
+    def discovery_load():
+        guard()
+        body = request.json or {}
+        with S.lock:
+            res = (S.discovery or {}).get("result")
+            if not res:
+                return jsonify(ok=False, error="Run a discovery first"), 400
+            if S.busy:
+                return jsonify(ok=False, error="Jobs are running"), 409
+            ids = {i.lower() for i in body.get("ids") or []}
+            rows = [r for r in res["rows"] if r["id"].lower() in ids] if ids else res["rows"]
+            rows = discover.to_vmrows(rows, only_impacted=bool(body.get("only_impacted", not ids)))
+            # keep keys unique / stable across reloads
+            for i, r in enumerate(rows, start=1):
+                r.key = f"d{i}"
+            if not rows:
+                return jsonify(ok=False, error="No (non-VMSS) VM to load" + (" - none is impacted by the price changes nor has an end of life" if body.get("only_impacted", not ids) else "")), 400
+            S.rows = {r.key: r.to_dict() for r in rows}
+            S.order = [r.key for r in rows]
+            S.assess, S.runs, S.filename = {}, {}, "tenant discovery"
+        return jsonify(ok=True, count=len(rows))
+
     @app.get("/api/report.csv")
     def report():
         guard(ack=False)
         import csv
         buf = io.StringIO()
         w = csv.writer(buf, delimiter=";")
-        w.writerow(["VM", "Current", "Target", "Status", "Path", "Reasons", "Alternative", "Alternative reason", "Migration"])
+        w.writerow(["VM", "Power state", "Current", "Target", "Status", "Path", "Reasons", "Alternative", "Alternative reason", "Migration",
+                    "Price impact Feb-2027", "Price impact details", "End of life (current)", "End of life (target)"])
         with S.lock:
             for k in S.order:
                 a = S.assess.get(k) or {}
                 reasons = " | ".join(i["message"] for x in ("blockers", "actions", "incomplete") for i in a.get(x) or [])
-                w.writerow([S.rows[k]["name"], S.rows[k]["size"], a.get("target"), a.get("status"), a.get("path"), reasons,
-                            a.get("alternative"), a.get("alternative_reason"), (S.runs.get(k) or {}).get("status")])
+                w.writerow([S.rows[k]["name"], a.get("power_state") or S.rows[k].get("power") or "", S.rows[k]["size"], a.get("target"), a.get("status"), a.get("path"), reasons,
+                            a.get("alternative"), a.get("alternative_reason"), (S.runs.get(k) or {}).get("status"),
+                            "+".join((a.get("price_impact") or {}).get("codes") or []),
+                            (a.get("price_impact") or {}).get("summary"),
+                            ((a.get("end_of_life") or {}).get("current") or {}).get("date"),
+                            ((a.get("end_of_life") or {}).get("target") or {}).get("date")])
         return app.response_class(buf.getvalue(), mimetype="text/csv",
                                   headers={"Content-Disposition": "attachment; filename=vmmig_assessment.csv"})
+
+    @app.get("/api/report.pdf")
+    def report_pdf():
+        guard(ack=False)
+        from vmmig import pdf_report
+        with S.lock:
+            if not S.assess:
+                return jsonify(ok=False, error="Assess at least one VM before exporting the report"), 400
+            keys = list(S.order)
+            rows = {k: dict(S.rows[k]) for k in keys}
+            assess = {k: S.assess[k] for k in keys if k in S.assess}
+            runs = {k: S.runs[k] for k in keys if k in S.runs}
+            d = S.discovery or {}
+            disc = d.get("result") if d.get("status") == "done" else None
+            source = S.filename
+        data = pdf_report.build_pdf(assess, rows=rows, runs=runs, discovery=disc, meta={"source": source})
+        return app.response_class(data, mimetype="application/pdf",
+                                  headers={"Content-Disposition": "attachment; filename=vmmig_assessment.pdf"})
 
     return app
 

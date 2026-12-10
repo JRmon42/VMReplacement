@@ -374,6 +374,15 @@ def _finish(v: Verdict, f, t, cs, ts, osp, forced=None, _depth=0, row=None):
             alt, alt_reason = cand, why
             break
     plan = build_plan(f, v, t, cs) if status in (GO, ACTION, INCOMPLETE) and t else []
+    from .discover import price_impact, end_of_life  # local import: discover is not needed by the rules core
+    price = price_impact(f.get("size"), t, f.get("location") or (row or {}).get("location"))
+    eol = end_of_life(f.get("size"), t)
+    if _depth == 0:
+        v.add("info", "PRICE_2027", "Price: " + price["summary"])
+        if eol["current"]:
+            v.add("info", "EOL", "End of life: " + eol["current"]["summary"])
+        if eol["target"]:
+            v.add("warning", "TARGET_EOL", f"Target {sizes.short(t)} is itself retiring: " + eol["target"]["summary"])
     return {
         "vm": f.get("name"), "resource_group": f.get("resource_group"), "subscription_id": f.get("subscription_id"),
         "current_size": f.get("size"), "target": t, "status": status, "path": v.path,
@@ -382,7 +391,8 @@ def _finish(v: Verdict, f, t, cs, ts, osp, forced=None, _depth=0, row=None):
         "flags": v.flags, "blockers": v.kinds("blocker"), "actions": v.kinds("action"),
         "incomplete": v.kinds("incomplete"), "warnings": v.kinds("warning"), "info": v.kinds("info"),
         "alternative": alt, "alternative_reason": alt_reason, "plan": plan,
-        "target_spec": _spec_dict(ts), "current_spec": _spec_dict(cs),
+        "target_spec": _spec_dict(ts), "current_spec": _spec_dict(cs), "price_impact": price,
+        "end_of_life": eol, "power_state": f.get("power_state"), "load": f.get("load"),
     }
 
 

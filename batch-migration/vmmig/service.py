@@ -5,7 +5,7 @@ import json
 from pathlib import Path
 from types import SimpleNamespace
 
-from . import rules, sizes
+from . import discover, rules, sizes
 from .azcli import Az, AzError
 from .collect import SkuCache, SubscriptionResolver, collect, facts_offline, resolve_vm
 from .migrate import Migrator, StepFailed, public_facts, rollback, vm_dir
@@ -58,7 +58,11 @@ class Context:
             return {"vm": row["name"], "target": target, "status": rules.INCOMPLETE, "path": None, "flags": {},
                     "blockers": [], "actions": [], "warnings": [], "info": [], "plan": [],
                     "incomplete": [{"kind": "incomplete", "code": "AZURE", "message": str(e)[:600]}],
-                    "alternative": None, "alternative_reason": None, "errors": [str(e)[:600]]}
+                    "alternative": None, "alternative_reason": None, "errors": [str(e)[:600]],
+                    "current_size": row.get("size"),
+                    "price_impact": discover.price_impact(row.get("size"), target, row.get("location")),
+                    "end_of_life": discover.end_of_life(row.get("size"), target),
+                    "load": {"reason": "assessment failed before the metrics could be read"}}
         a = rules.decide(f, target, row)
         a["errors"] = f.get("errors")
         d = vm_dir(self.workdir, sub, rg, row["name"])
@@ -77,6 +81,18 @@ class Context:
         self.skus.az = m.az
         return m.migrate(row, assessment["subscription_id"], assessment["resource_group"], row["name"],
                          assessment["target"], assessment, ask=ask)
+
+    def subscriptions(self, echo=None) -> list:
+        return discover.list_subscriptions(self.new_az(echo), self.tenant_id)
+
+    def discover(self, subscription_ids: list, check_skus=False, echo=None) -> dict:
+        """Read-only tenant scan (works in offline and live mode: it only needs `az login`)."""
+        az = self.new_az(echo)
+        names = {s["id"]: s["name"] for s in discover.list_subscriptions(az, self.tenant_id)}
+        unknown = [s for s in subscription_ids if s not in names]
+        if unknown:
+            raise LookupError(f"subscription(s) not visible in tenant {self.tenant_id or '(current)'}: {', '.join(unknown)}")
+        return discover.discover(az, list(subscription_ids), names, check_skus=check_skus, skus=SkuCache(az))
 
     def vm_dir(self, sub, rg, name):
         return vm_dir(self.workdir, sub, rg, name)

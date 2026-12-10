@@ -48,6 +48,8 @@ class VmRow:
     resource_id: str = ""
     candidates: list = field(default_factory=list)  # [{"size": "Standard_..", "labels": [..]}]
     note: str = ""
+    power: str = ""  # running / deallocated / stopped / ... (tenant discovery; refreshed by the assessment)
+    os_type: str = ""  # Windows / Linux when known (tenant discovery) - selects the PAYG price
 
     def to_dict(self):
         return asdict(self)
@@ -72,7 +74,7 @@ def _find_sheet(wb):
     raise ValueError("No worksheet with a 'NAME' column and a 'SIZE' column was found")
 
 
-def _map_headers(hdr):
+def _map_headers(hdr, orig=None):
     col, targets = {}, []
     for i, h in enumerate(hdr):
         if h in ("name", "vm name", "vmname"):
@@ -80,6 +82,8 @@ def _map_headers(hdr):
             continue
         for kw, label in TARGET_COLUMNS:
             if h.startswith(kw) or (kw != "target" and kw in h):
+                if kw == "target" and orig and i < len(orig):  # generic "Target <label>" column (write_xlsx output)
+                    label = orig[i][len(kw):].strip(" :-") or label
                 targets.append((i, label))
                 break
         else:
@@ -129,7 +133,7 @@ def load_xlsx(path_or_file) -> list[VmRow]:
 
     wb = openpyxl.load_workbook(path_or_file, data_only=True, read_only=True)
     ws, hdr = _find_sheet(wb)
-    col, tcols = _map_headers(hdr)
+    col, tcols = _map_headers(hdr, [_s(c.value) for c in next(ws.iter_rows(min_row=1, max_row=1))])
     if "name" not in col:
         raise ValueError("Column NAME not found")
     rows = []

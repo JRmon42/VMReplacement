@@ -1,3 +1,4 @@
+import datetime
 """Offline unit tests: python -m unittest discover -s tests  (run from batch-migration/)."""
 import io
 import json
@@ -10,7 +11,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from vmmig import rules, sizes, spreadsheet  # noqa: E402
+from vmmig import discover, rules, sizes, spreadsheet  # noqa: E402
 from vmmig.migrate import Migrator, create_args, rollback, write_rollback_plan  # noqa: E402
 
 XLSX = os.environ.get("VMMIG_TEST_XLSX", r"C:\Users\jpontvianne\Documents\Azure\ST\VMLifeCycleAndPricingUpdate"
@@ -229,7 +230,7 @@ class TestRules(unittest.TestCase):
         # live: spreadsheet says B1ms but the VM already runs its v5 fallback
         a = self.d(facts(size="Standard_D2lds_v5", guest=WIN_OK), "Standard_D2als_v6", {"size": "Standard_B1ms"})
         self.assertEqual(a["status"], rules.OUT_OF_SCOPE)
-        self.assertIn("B1ms", a["info"][-1]["message"])
+        self.assertTrue(any("B1ms" in i["message"] for i in a["info"]))  # price / EOL info lines follow it
         self.assertEqual(self.d(facts(size="Standard_B2s_v2"), "Standard_D4als_v6", {"size": "B2ms"})["status"], rules.OUT_OF_SCOPE)
         # loaded from a resource-ID CSV (no spreadsheet size): a v5 -> v6 move stays allowed
         self.assertNotEqual(self.d(facts(size="Standard_D2s_v5", guest=WIN_OK), "Standard_D2s_v6")["status"], rules.OUT_OF_SCOPE)
@@ -335,6 +336,253 @@ class TestMigrateDryRun(unittest.TestCase):
             self.assertTrue(any(c[:2] == ("vm", "update") and "storageProfile.osDisk.deleteOption=Delete" in c for c in muts),
                             "rollback B must restore the original deleteOption")
 
+SUB = "11111111-1111-1111-1111-111111111111"
+VM_ID = f"/subscriptions/{SUB}/resourceGroups/RG-App/providers/Microsoft.Compute/virtualMachines/vm1"
+ARG_VMS = [
+    {"id": VM_ID, "name": "vm1", "resourceGroup": "RG-App", "subscriptionId": SUB, "location": "westeurope",
+     "size": "Standard_DS3_v2", "osType": "Windows", "hyperVGen": "V1", "controller": "", "power": "PowerState/running",
+     "osDisk": {"name": "vm1-os", "managedDisk": {"id": VM_ID.replace("virtualMachines/vm1", "disks/VM1-OS")}},
+     "dataDisks": [{"lun": 0, "name": "vm1-data", "writeAcceleratorEnabled": False,
+                    "managedDisk": {"id": VM_ID.replace("virtualMachines/vm1", "disks/vm1-data")}}],
+     "nics": [{"id": VM_ID.replace("Microsoft.Compute/virtualMachines/vm1", "Microsoft.Network/networkInterfaces/vm1-nic")}]},
+    {"id": VM_ID.replace("vm1", "vm2"), "name": "vm2", "resourceGroup": "RG-App", "subscriptionId": SUB,
+     "location": "swedencentral", "size": "Standard_D4s_v5", "osType": "Linux", "hyperVGen": "V2", "osDisk": {}},
+]
+ARG_DISKS = [
+    {"id": VM_ID.replace("virtualMachines/vm1", "disks/vm1-os").lower(), "name": "vm1-os", "sku": "Premium_LRS",
+     "sizeGb": 128, "hyperVGen": "V1", "controllers": ""},
+    {"id": VM_ID.replace("virtualMachines/vm1", "disks/vm1-data").lower(), "name": "vm1-data", "sku": "StandardSSD_LRS",
+     "sizeGb": 256, "maxShares": 2},
+]
+ARG_NICS = [{"id": "nic1", "name": "vm1-nic", "vm": VM_ID.lower(), "accel": True, "ipName": "ipconfig1",
+             "privateIp": "10.0.0.4", "allocation": "Dynamic", "primaryIp": True}]
+
+
+class TestDiscover(unittest.TestCase):
+    def test_price_impact_in_assessment(self):
+        a = rules.decide(facts(guest=WIN_OK), "Standard_D2ads_v6")  # B2ms in westeurope
+        p = a["price_impact"]
+        self.assertEqual((p["codes"], p["target_codes"], p["target_regional_pct"]), (["LEGACY_V1V2"], ["REGIONAL_2027"], 9))
+        self.assertTrue(any(i["code"] == "PRICE_2027" for i in a["info"]))
+        p = rules.decide(facts(size="Standard_D4s_v5", location="northeurope", guest=WIN_OK), "Standard_D4ds_v6")["price_impact"]
+        self.assertEqual((p["codes"], p["regional_pct"], p["legacy"]), (["REGIONAL_2027"], 17, False))
+        p = discover.price_impact("Standard_DS2_v2", "Standard_D2s_v7", "francecentral")
+        self.assertEqual((p["codes"], p["target_codes"]), (["LEGACY_V1V2"], ["NOT_IMPACTED"]))  # Dsv7 excluded
+        self.assertIn("excluded", p["summary"])
+        p = discover.price_impact("Standard_D4s_v5", None, "swedencentral")
+        self.assertFalse(p["impacted"])
+        self.assertIn("not evaluated", discover.price_impact("Standard_A2_v2", None, None)["summary"])
+
+    def test_end_of_life(self):
+        cases = {"Standard_DS2_v2": "2028-05-01", "Standard_F4s_v2": "2028-11-15", "Standard_D2s_v3": "2029-11-15",
+                 "Standard_DC1s_v3": "2029-10-31", "Standard_D4as_v6": None, "Standard_D4s_v5": None}
+        for size, date in cases.items():
+            self.assertEqual((discover.retirement(size) or {}).get("date"), date, size)
+        self.assertEqual(discover.retirement("Standard_A2", today=datetime.date(2026, 1, 1))["status"], "Retired")
+        a = rules.decide(facts(size="Standard_DS2_v2", guest=WIN_OK), "Standard_D2s_v6")
+        self.assertEqual((a["end_of_life"]["current"]["date"], a["end_of_life"]["target"]), ("2028-05-01", None))
+        self.assertTrue(any(i["code"] == "EOL" for i in a["info"]))
+        self.assertIsNone(rules.decide(facts(size="Standard_D4s_v5", guest=WIN_OK), "Standard_D4s_v6")["end_of_life"]["current"])
+        self.assertEqual(rules.decide(facts(size="Standard_D4s_v5", guest=WIN_OK), "Standard_D4s_v6")["power_state"], "running")
+
+    def test_impact_rules(self):
+        cases = [("Standard_DS2_v2", "westeurope", ["LEGACY_V1V2"], None),      # excluded from regional, legacy instead
+                 ("Standard_D4s_v5", "northeurope", ["REGIONAL_2027"], 17),
+                 ("Standard_D4s_v5", "swedencentral", ["NOT_IMPACTED"], None),
+                 ("Standard_D4ds_v7", "westeurope", ["NOT_IMPACTED"], None),    # Intel v7 exclusion list
+                 ("Standard_D4as_v7", "westeurope", ["REGIONAL_2027"], 9),      # AMD v7 is not excluded
+                 ("Standard_B2s_v2", "francecentral", ["REGIONAL_2027"], 11),   # Bsv2 is not legacy
+                 ("Standard_B2ms", "eastus", ["LEGACY_V1V2"], None),            # B v1
+                 ("Standard_F4s_v2", "eastus", ["LEGACY_V1V2"], None)]
+        for size, loc, codes, pct in cases:
+            i = discover.impact(size, loc)
+            self.assertEqual((i["codes"], i["regional_pct"]), (codes, pct), size + " " + loc)
+
+    def test_targets(self):
+        t = [c["short"] for c in discover.propose_targets("Standard_DS3_v2", "Windows", "westeurope")]
+        self.assertEqual(t[:3], ["D4ds_v7", "D4ads_v6", "D4ds_v6"])  # temp disk kept, excluded v7 first
+        self.assertNotIn("D4s_v7", t)  # Windows cannot drop the temp disk in place
+        self.assertIn("D4s_v7", [c["short"] for c in discover.propose_targets("Standard_DS3_v2", "Linux", "westeurope")])
+        # memory-optimised legacy names: D13_v2 = 8 vCPU / 56 GiB, G2 = 4 vCPU / 56 GiB (never less RAM)
+        self.assertEqual(discover.propose_targets("Standard_D13_v2", "Windows")[0]["short"], "E8ds_v7")
+        self.assertEqual(discover.propose_targets("Standard_G2", "Windows")[0]["short"], "E8ds_v7")
+        self.assertEqual([c["short"] for c in discover.propose_targets("Standard_B2ms", "Linux")], ["B2s_v2", "B2as_v2"])
+        live = {"Standard_D4ds_v7": sizes.SizeSpec("Standard_D4ds_v7", 4, 16, 220, available=False, restriction="NotAvailableForSubscription")}
+        live.update({n: sizes.SizeSpec(n, 4, 16, 150) for n in ("Standard_D4ads_v6", "Standard_D4ds_v6", "Standard_D4ads_v5")})
+        t = discover.propose_targets("Standard_DS3_v2", "Windows", "westeurope", live)
+        self.assertEqual((t[0]["short"], t[-1]["short"], t[-1]["available"]), ("D4ads_v6", "D4ds_v7", False))
+
+    def test_disk_effort(self):
+        win1 = {"os_type": "Windows", "hyperv_gen": "V1"}
+        self.assertEqual(discover.disk_effort({"sku": "Premium_LRS", "controllers": "SCSI, NVMe"}, "os",
+                                              {"os_type": "Linux", "hyperv_gen": "V2"})["effort"], "None")
+        self.assertEqual(discover.disk_effort({"sku": "Premium_LRS"}, "os", win1)["effort"], "Medium")
+        self.assertEqual(discover.disk_effort({"sku": "Premium_LRS", "max_shares": 2}, "data", win1)["effort"], "High")
+        self.assertEqual(discover.disk_effort({"sku": "Premium_LRS", "write_accel": True}, "data", win1)["effort"], "Blocker")
+        self.assertEqual(discover.disk_effort({"sku": "Premium_LRS", "ade": True}, "data", {"os_type": "Linux"})["effort"], "High")
+
+    def test_build_report_and_exports(self):
+        rows = discover.build_report(ARG_VMS, ARG_DISKS, ARG_NICS, {SUB: "Prod"})
+        self.assertEqual([r["name"] for r in rows], ["vm1", "vm2"])  # impacted first
+        r = rows[0]
+        self.assertEqual((r["subscription"], r["impacted"], r["series"]), ("Prod", True, "DSv2"))
+        self.assertEqual([(d["role"], d["type"], d["effort"]) for d in r["disks"]],
+                         [("os", "Premium SSD (LRS)", "Medium"), ("data", "Standard SSD (LRS)", "High")])  # mixed-case IDs joined
+        self.assertEqual((r["disk_effort"], r["nics"][0]["ips"][0]["private_ip"]), ("High", "10.0.0.4"))
+        self.assertFalse(rows[1]["impacted"])
+        self.assertEqual(rows[1]["targets"], [])
+        s = discover.summarize(rows)
+        self.assertEqual((s["vms"], s["impacted"], s["legacy"], s["by_region"]), (2, 1, 1, {"westeurope": 1}))
+        self.assertEqual(len(list(discover.csv_rows(rows))[0]), len(discover.CSV_HEADER))
+        vr = discover.to_vmrows(rows)
+        self.assertEqual((len(vr), vr[0].resource_id, vr[0].candidates[0]["size"]), (1, VM_ID, "Standard_D4ds_v7"))
+        with tempfile.TemporaryDirectory() as d:  # generic "Target <label>" columns keep their label on reload
+            spreadsheet.write_xlsx(vr, os.path.join(d, "x.xlsx"))
+            back = spreadsheet.load_xlsx(os.path.join(d, "x.xlsx"))
+        self.assertEqual(back[0].candidates[0]["labels"], [vr[0].candidates[0]["labels"][0]])
+
+    def test_end_of_life_only_vms_get_targets_and_power_state(self):
+        base = {"resourceGroup": "rg", "subscriptionId": SUB, "location": "swedencentral", "osType": "Linux", "osDisk": {}}
+        vms = [{**base, "id": VM_ID.replace("vm1", "eol"), "name": "eol", "size": "Standard_D2s_v3", "power": "PowerState/deallocated"},
+               {**base, "id": VM_ID.replace("vm1", "gpu"), "name": "gpu", "size": "Standard_NC6s_v3"},
+               {**base, "id": VM_ID.replace("vm1", "ok"), "name": "ok", "size": "Standard_D2s_v5", "power": "PowerState/running"}]
+        rows = {r["name"]: r for r in discover.build_report(vms, [], [])}
+        eol = rows["eol"]
+        self.assertEqual((eol["impacted"], eol["modernize"], eol["power"]), (False, True, "deallocated"))
+        self.assertEqual(eol["targets"][0]["short"], "D2ds_v7")
+        self.assertIn("retirement guide", rows["gpu"]["targets_note"])
+        self.assertEqual((rows["ok"]["modernize"], rows["ok"]["targets"], rows["ok"]["targets_note"]), (False, [], ""))
+        s = discover.summarize(list(rows.values()))
+        self.assertEqual((s["impacted"], s["eol"], s["eol_only"], s["modernize"]), (0, 2, 2, 2))
+        self.assertEqual(s["by_power"], {"deallocated": 1, "unknown": 1, "running": 1})
+        vr = {r.name: r for r in discover.to_vmrows(list(rows.values()))}
+        self.assertEqual((sorted(vr), vr["eol"].power, vr["eol"].candidates[0]["size"]), (["eol", "gpu"], "deallocated", "Standard_D2ds_v7"))
+
+
+class TestLoadMetrics(unittest.TestCase):
+    class FakeAz:
+        def __init__(self, cpu=None, mem=None, err=None, mem_err=None):
+            self.cpu, self.mem, self.err, self.mem_err = cpu, mem, err, mem_err
+
+        def __call__(self, *args, **kw):
+            from vmmig.azcli import AzError
+            is_mem = "Available Memory Bytes" in args
+            e = self.mem_err if is_mem else self.err
+            if e:
+                raise AzError(list(args), 1, e)
+            return self.mem if is_mem else self.cpu
+
+    @staticmethod
+    def series(field_vals):
+        return {"value": [{"timeseries": [{"data": [dict(fv) for fv in field_vals]}]}]}
+
+    def test_cpu_and_memory(self):
+        from vmmig.collect import load_metrics
+        cpu = self.series([{"average": 10, "maximum": 60}, {"average": 30, "maximum": 90}, {"average": None}])
+        gib = 1024 ** 3
+        mem = self.series([{"average": 6 * gib, "minimum": 5 * gib}, {"average": 2 * gib, "minimum": 1 * gib}])
+        L = load_metrics(self.FakeAz(cpu, mem), SUB, "/x/vm", 8)
+        self.assertEqual((L["cpu_peak"], L["cpu_max"], L["cpu_avg"], L["hours"]), (30, 90, 20, 2))
+        self.assertEqual((L["mem_peak"], L["mem_max"], L["mem_avg"], L["reason"], L["mem_reason"]), (75, 88, 50, None, None))
+
+    def test_reasons(self):
+        from vmmig.collect import load_metrics
+        L = load_metrics(self.FakeAz(err="ERROR: (AuthorizationFailed) The client does not have authorization"), SUB, "/x", 8)
+        self.assertIn("Monitoring Reader", L["reason"]); self.assertIsNone(L["cpu_peak"])
+        self.assertIn("no CPU data", load_metrics(self.FakeAz(cpu={"value": []}), SUB, "/x", 8)["reason"])
+        L = load_metrics(self.FakeAz(cpu=self.series([{"average": 5}]), mem={"value": []}), SUB, "/x", 8)
+        self.assertEqual((L["cpu_peak"], L["mem_peak"]), (5, None)); self.assertIn("Available Memory Bytes", L["mem_reason"])
+        self.assertIn("memory size unknown", load_metrics(self.FakeAz(cpu=self.series([{"average": 5}])), SUB, "/x", None)["mem_reason"])
+
+    def test_decide_and_offline_carry_load(self):
+        from vmmig.collect import facts_offline
+        f = facts(); f["load"] = {"cpu_peak": 12}
+        self.assertEqual(rules.decide(f, "Standard_D2as_v6")["load"], {"cpu_peak": 12})
+        row = {"name": "x", "size": "Standard_B2ms", "resource_group": "rg", "subscription": SUB}
+        self.assertIn("offline", facts_offline(row)["load"]["reason"])
+
+
+class TestPricing(unittest.TestCase):
+    @staticmethod
+    def item(sku, price, prod="Virtual Machines Dasv6 Series", name="D2as v6", eff="2024-09-01T00:00:00Z"):
+        return {"armSkuName": sku, "skuName": name, "productName": prod, "retailPrice": price, "type": "Consumption",
+                "unitOfMeasure": "1 Hour", "effectiveStartDate": eff}
+
+    def test_pick_payg_linux_windows_latest(self):
+        from vmmig.pricing import pick
+        items = [self.item("Standard_D2as_v6", 0.11), self.item("Standard_D2as_v6", 0.20, prod="Virtual Machines Dasv6 Series Windows"),
+                 self.item("Standard_D2as_v6", 0.02, name="D2as v6 Spot"), self.item("Standard_D2as_v6", 0.03, name="D2as v6 Low Priority"),
+                 self.item("Standard_D2as_v6", 0.09, eff="2020-01-01T00:00:00Z"), self.item("Standard_D2as_v6", 0.50, eff="2099-01-01T00:00:00Z")]
+        self.assertEqual(pick(items, now="2026-12-09T00:00:00Z"), {"standard_d2as_v6": {"linux": 0.11, "windows": 0.20}})
+
+    def test_batches_cache_and_unknown(self):
+        from vmmig.pricing import BATCH, Prices
+        calls = []
+
+        def fetch(url):
+            calls.append(url)
+            return {"Items": [self.item("Standard_D2as_v6", 0.11)], "NextPageLink": None}
+        p = Prices(fetch=fetch)
+        sizes_ = ["Standard_D2as_v6"] + [f"Standard_X{i}" for i in range(BATCH)]
+        got = p.get("West Europe", sizes_, "eur")
+        self.assertEqual((got["Standard_D2as_v6"], got["Standard_X0"], len(calls)), ({"linux": 0.11}, None, 2))
+        self.assertIn("armRegionName%20eq%20%27westeurope%27", calls[0]); self.assertIn("currencyCode='EUR'", calls[0])
+        p.get("westeurope", ["Standard_D2as_v6", "bad'size"], "EUR")
+        self.assertEqual(len(calls), 2)  # cached, injection-like names dropped
+        with self.assertRaises(ValueError):
+            p.get("westeurope", ["Standard_D2as_v6"], "XXX")
+
+
+class TestPdfReport(unittest.TestCase):
+    def test_build_pdf_all_verdicts_and_discovery(self):
+        try:
+            from vmmig import pdf_report
+        except ImportError:
+            self.skipTest("reportlab not installed")
+        res = [rules.decide(facts(guest=WIN_OK), "Standard_D2ads_v6"),
+               rules.decide(facts(os_type="Linux", guest=LNX_OK), "Standard_D2ads_v6"),
+               rules.decide(facts(), "Standard_D2ads_v6"),
+               rules.decide(facts(ephemeral_os=True), "Standard_D2ads_v6"),
+               rules.decide(facts(), "Standard_Nope_v9")]
+        rows = discover.build_report(ARG_VMS, ARG_DISKS, ARG_NICS, {SUB: "Prod"}, {})
+        disc = {"rows": rows, "summary": discover.summarize(rows), "subscriptions": [SUB]}
+        with tempfile.TemporaryDirectory() as d:
+            out = Path(d) / "r.pdf"
+            data = pdf_report.build_pdf(res + [{"vm": "x"}], out, discovery=disc, meta={"source": "unit"})
+            self.assertTrue(data.startswith(b"%PDF") and out.read_bytes() == data)
+            self.assertGreater(data.count(b"/Type /Page"), 4)
+            s = pdf_report.stats(pdf_report.normalize(res + [{"vm": "x"}]))
+            self.assertEqual((s["total"], s["assessed"], s["status"]["NOT_ASSESSED"]), (6, 5, 1))
+            self.assertEqual(sum(s["status"].values()), 6)
+
+    def test_disk_effort_only_for_assessed_vms(self):
+        try:
+            from vmmig import pdf_report
+        except ImportError:
+            self.skipTest("reportlab not installed")
+        base = {"resourceGroup": "rg", "subscriptionId": SUB, "osType": "Linux", "osDisk": {}, "location": "swedencentral",
+                "size": "Standard_D2s_v3", "power": "PowerState/deallocated"}
+        rows = discover.build_report([{**base, "id": VM_ID.replace("vm1", "a"), "name": "vm-a"},
+                                      {**base, "id": VM_ID.replace("vm1", "b"), "name": "vm-b"}], [], [])
+        self.assertTrue(all(r["modernize"] and r["disk_effort"] for r in rows))
+        a = rules.decide(facts(os_type="Linux"), "Standard_D2ds_v7")
+        ids = pdf_report._assessed_ids(pdf_report.normalize([{**a, "vm": "vm-a", "resource_group": "RG"}]))
+        self.assertEqual([pdf_report._is_assessed(r, ids) for r in rows], [True, False])
+        self.assertFalse(pdf_report._assessed_ids(pdf_report.normalize([{"vm": "vm-a", "resource_group": "rg"}])))
+
+
+class TestVersion(unittest.TestCase):
+    def test_parse(self):
+        from vmmig import version
+        self.assertIsNone(version.parse("$Format:%H|%cI$"))
+        self.assertIsNone(version.parse(""))
+        h = "5b7053d" + "0" * 33
+        self.assertEqual(version.parse(f"{h}|2026-12-08T09:15:10+01:00\n"), (h, "2026-12-08T09:15:10+01:00"))
+        info = version._info(h, "2026-12-08T09:15:10+01:00")
+        self.assertEqual((info["short"], info["date"]), ("5b7053d", "2026-12-08 09:15"))
+        self.assertTrue(info["url"].endswith("/commit/" + h))
+
+
 class TestWeb(unittest.TestCase):
     def test_flow(self):
         import webapp
@@ -343,7 +591,9 @@ class TestWeb(unittest.TestCase):
             st.settings["workdir"] = d
             app = webapp.create_app(st, token="T")
             c = app.test_client()
-            self.assertIn(b"NOT VALIDATED FOR PRODUCTION", c.get("/").data)
+            page = c.get("/").data
+            self.assertIn(b"NOT VALIDATED FOR PRODUCTION", page)
+            self.assertIn(b'id="build">commit ', page)
             self.assertEqual(c.post("/api/upload", headers={"X-VMMIG-Token": "T"}).status_code, 409)
             self.assertEqual(c.post("/api/ack", json={"phrase": "I UNDERSTAND"}).status_code, 403)
             self.assertEqual(c.post("/api/ack", json={"phrase": "x"}, headers={"X-VMMIG-Token": "T"}).status_code, 400)
@@ -387,6 +637,47 @@ class TestWeb(unittest.TestCase):
             self.assertIsNone(c.get("/api/state", headers=H).json["rows"][0]["run"])
 
 
+    def test_console_log(self):
+        from unittest import mock
+
+        import webapp
+        self.assertEqual(webapp.classify("[read] az vm show -g rg"), ("INFO", "cmd"))
+        self.assertEqual(webapp.classify("   -> ERROR rc=1 boom")[0], "ERROR")
+        self.assertEqual(webapp.classify("WARNING: quota low")[0], "WARN")
+        self.assertEqual(webapp.classify("   -> failed rc=3 (handled by the caller): not found")[0], "WARN")
+        self.assertEqual(webapp.classify("disk copied"), ("INFO", ""))
+        st = webapp.State()
+        st.acknowledged = True
+        H = {"X-VMMIG-Token": "T"}
+
+        def failing(self_, subs, check_skus, echo):
+            echo("[read] az graph query -q x")
+            raise RuntimeError("tenant unreachable")
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(webapp.Context, "discover", failing):
+            st.settings["workdir"] = d
+            app = webapp.create_app(st, token="T")
+
+            @app.get("/api/boom")
+            def boom():
+                raise ValueError("kaboom")
+            c = app.test_client()
+            self.assertTrue(c.post("/api/discover", json={"subscriptions": [SUB]}, headers=H).json["ok"])
+            st.pool_assess.shutdown(wait=True)
+            r = c.get("/api/boom", headers=H)
+            self.assertEqual((r.status_code, r.json["ok"]), (500, False))
+            c.post("/api/discover", json={"subscriptions": []}, headers=H)  # ok=False 400 response
+            ev = c.get("/api/log?since=0", headers=H).json
+            msgs = [(e["level"], e["kind"], e["msg"]) for e in ev["events"]]
+            self.assertIn(("INFO", "cmd", "[read] az graph query -q x"), msgs)
+            self.assertTrue(any(lv == "ERROR" and "tenant unreachable" in m and "Traceback" in m for lv, _, m in msgs))
+            self.assertTrue(any(lv == "ERROR" and "kaboom" in m and "Traceback" in m for lv, _, m in msgs))
+            self.assertTrue(any(lv == "WARN" and m.startswith("POST /api/discover -> HTTP 400") for lv, _, m in msgs))
+            self.assertEqual(c.get(f"/api/log?since={ev['last']}", headers=H).json["events"], [])
+            t = c.get("/api/log.txt", headers=H)
+            self.assertIn("attachment", t.headers["Content-Disposition"])
+            self.assertIn("ValueError: kaboom", t.data.decode())
+
+
 class AzRetryTests(unittest.TestCase):
     def _run(self, stderrs, mutating):
         from unittest import mock
@@ -416,6 +707,56 @@ class AzRetryTests(unittest.TestCase):
     def test_azure_error_not_retried_and_gives_up(self):
         self.assertEqual(self._run(["ERROR: (ResourceNotFound) not found", None], mutating=False), (False, 1))
         self.assertEqual(self._run([self.DNS] * 4, mutating=False), (False, 4))
+
+
+    def test_discovery_endpoints(self):
+        from unittest import mock
+
+        import webapp
+        st = webapp.State()
+        st.acknowledged = True
+        H = {"X-VMMIG-Token": "T"}
+        subs = [{"id": SUB, "name": "Prod", "state": "Enabled", "tenant": "t", "default": True}]
+        queries = {discover.Q_VMS: ARG_VMS, discover.Q_DISKS: ARG_DISKS, discover.Q_NICS: ARG_NICS}
+        with tempfile.TemporaryDirectory() as d, \
+                mock.patch.object(discover, "list_subscriptions", return_value=subs), \
+                mock.patch.object(discover, "arg_query", side_effect=lambda az, q, s: queries[q]):
+            st.settings["workdir"] = d
+            c = webapp.create_app(st, token="T").test_client()
+            self.assertEqual(c.get("/api/subscriptions", headers=H).json["subscriptions"][0]["name"], "Prod")
+            self.assertEqual(c.post("/api/discover", json={"subscriptions": []}, headers=H).status_code, 400)
+            self.assertEqual(c.post("/api/discovery/load", json={}, headers=H).status_code, 400)
+            self.assertTrue(c.post("/api/discover", json={"subscriptions": [SUB]}, headers=H).json["ok"])
+            st.pool_assess.shutdown(wait=True)
+            disc = c.get("/api/discovery", headers=H).json["discovery"]
+            self.assertEqual((disc["status"], disc["result"]["summary"]["impacted"]), ("done", 1))
+            csv_ = c.get("/api/discovery.csv?impacted=1", headers=H).data.decode()
+            self.assertEqual(len(csv_.strip().splitlines()), 2)
+            self.assertEqual(c.post("/api/discovery/load", json={}, headers=H).json["count"], 1)
+            s = c.get("/api/state", headers=H).json
+            self.assertEqual((s["filename"], s["rows"][0]["name"], s["rows"][0]["candidates"][0]["short"]),
+                             ("tenant discovery", "vm1", "D4ds_v7"))
+            self.assertTrue(s["rows"][0]["resource_id"])  # the UI joins table 3 to the discovery rows on it
+            self.assertEqual((s["rows"][0]["location"], s["rows"][0]["price_impact"]["codes"], s["rows"][0]["eol"]["date"]),
+                             ("westeurope", ["LEGACY_V1V2"], "2028-05-01"))  # table 3 region / price / EOL columns
+            self.assertEqual(c.post("/api/discovery/load", json={"only_impacted": False}, headers=H).json["count"], 2)
+            vm2 = ARG_VMS[1]["id"]
+            self.assertEqual(c.post("/api/discovery/load", json={"ids": [vm2]}, headers=H).json["count"], 1)
+            self.assertEqual(s["rows"][0]["os_type"], "Windows")  # selects the Windows PAYG price in the UI
+            with mock.patch.object(st.prices, "get", return_value={"Standard_D4ds_v7": {"linux": 0.2, "windows": 0.3}}) as pg:
+                r = c.get("/api/prices?region=westeurope&currency=EUR&sizes=D4ds_v7", headers=H).json
+                self.assertEqual((r["ok"], r["prices"]["Standard_D4ds_v7"]["windows"]), (True, 0.3))
+                pg.assert_called_with("westeurope", ["Standard_D4ds_v7"], "EUR")
+                inc = c.get("/api/prices?region=westeurope&sizes=D4ds_v7,D2ads_v6,D2_v2", headers=H).json["increase_2027"]
+                self.assertEqual((inc["Standard_D4ds_v7"], inc["Standard_D2ads_v6"], inc["Standard_D2_v2"]),
+                                 ({"pct": None, "legacy": False}, {"pct": 9, "legacy": False}, {"pct": None, "legacy": True}))
+            with mock.patch.object(st.prices, "get", side_effect=OSError("offline")):
+                self.assertEqual(c.get("/api/prices?region=westeurope&sizes=D4ds_v7", headers=H).status_code, 502)
+            self.assertEqual(c.get("/api/prices?region=westeurope", headers=H).status_code, 400)
+            self.assertEqual(c.get("/api/report.pdf", headers=H).status_code, 400)  # nothing assessed yet
+            st.assess[st.order[0]] = rules.decide(facts(guest=WIN_OK), "Standard_D2ads_v6")
+            r = c.get("/api/report.pdf", headers=H)
+            self.assertEqual((r.status_code, r.mimetype, r.data[:4]), (200, "application/pdf", b"%PDF"))
 
 
 if __name__ == "__main__":

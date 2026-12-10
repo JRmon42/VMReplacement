@@ -1,0 +1,2 @@
+# GitHub "Download ZIP" / git archive writes the commit hash and date into this file (shown in the web UI header)
+batch-migration/vmmig/_version.txt export-subst

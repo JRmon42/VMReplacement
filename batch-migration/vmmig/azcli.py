@@ -100,6 +100,9 @@ class Az:
         if p.returncode != 0:
             if not quiet_errors:
                 self.log(f"   -> ERROR rc={p.returncode} {p.stderr.strip()[:600]}")
+            else:
+                err = [ln for ln in p.stderr.strip().splitlines() if ln.strip()]
+                self.log(f"   -> failed rc={p.returncode} (handled by the caller): {err[-1][:300] if err else ''}")
             raise AzError(cmd, p.returncode, p.stderr)
         if mutating:
             self.log(f"   -> OK ({time.time() - t0:.0f}s)")
